@@ -2,8 +2,9 @@
 
 #include "keel/array.h"
 #include "keel/core.h"
-#include "keel/optional.h"
+#include "keel/error.h"
 #include "keel/ref.h"
+#include "keel/result.h"
 
 namespace keel::crypto {
 
@@ -23,28 +24,28 @@ struct Argon2Params {
 
 // RFC 9106 Argon2 (v1.3 — Argon2id / Argon2i / Argon2d).
 // Supports optional secret key `secret` and `associated_data`.
-// Returns empty Optional on invalid parameters.
-[[nodiscard]] Optional<Array<u8>> argon2(const Argon2Params& params,
-                                         ArrayRef<u8> password,
-                                         ArrayRef<u8> salt,
-                                         ArrayRef<u8> secret = {},
-                                         ArrayRef<u8> associated_data = {},
-                                         Allocator* alloc = nullptr);
+// Returns ErrorCode::InvalidArgument on invalid parameters.
+[[nodiscard]] Result<Array<u8>> argon2(ByteRef password,
+                                       ByteRef salt,
+                                       const Argon2Params& params = {},
+                                       ByteRef secret = {},
+                                       ByteRef associated_data = {},
+                                       Allocator* alloc = nullptr);
 
-[[nodiscard]] inline Optional<Array<u8>> argon2id(ArrayRef<u8> password,
-                                                  ArrayRef<u8> salt,
-                                                  u32 memory_kib = 65536u,
-                                                  u32 iterations = 3u,
-                                                  u32 parallelism = 1u,
-                                                  u32 tag_len = 32u,
-                                                  Allocator* alloc = nullptr) {
+[[nodiscard]] inline Result<Array<u8>> argon2id(ByteRef password,
+                                                ByteRef salt,
+                                                u32 memory_kib = 65536u,
+                                                u32 iterations = 3u,
+                                                u32 parallelism = 1u,
+                                                u32 tag_len = 32u,
+                                                Allocator* alloc = nullptr) {
     Argon2Params p{};
     p.type = Argon2Type::Argon2id;
     p.memory_kib = memory_kib;
     p.iterations = iterations;
     p.parallelism = parallelism;
     p.tag_len = tag_len;
-    return argon2(p, password, salt, {}, {}, alloc);
+    return argon2(password, salt, p, {}, {}, alloc);
 }
 
 } // namespace keel::crypto

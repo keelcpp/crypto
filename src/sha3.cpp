@@ -34,7 +34,7 @@ constexpr u64 rotl64(u64 x, u32 n) noexcept {
 namespace detail {
 
 KeccakSponge::~KeccakSponge() noexcept {
-    secure_zero(m_state, sizeof(m_state));
+    secure_zero_raw(m_state, sizeof(m_state));
     m_pos = 0u;
     m_squeezing = false;
 }
@@ -78,13 +78,13 @@ void KeccakSponge::permute() noexcept {
         // Iota
         m_state[0] ^= kKeccakRC[round];
     }
-    secure_zero(bc, sizeof(bc));
+    secure_zero_raw(bc, sizeof(bc));
 }
 
-void KeccakSponge::absorb(const u8* data, usize len) noexcept {
-    if (len == 0u || !data) return;
+void KeccakSponge::absorb(ByteRef data) noexcept {
+    if (data.empty()) return;
     if (m_squeezing) reset(m_rate, m_pad);
-    for (usize i = 0u; i < len; ++i) {
+    for (usize i = 0u; i < data.size(); ++i) {
         const usize lane = m_pos >> 3u;
         const u32 shift = as<u32>((m_pos & 7u) * 8u);
         m_state[lane] ^= as<u64>(data[i]) << shift;
@@ -107,10 +107,10 @@ void KeccakSponge::finalize_absorb() noexcept {
     m_squeezing = true;
 }
 
-void KeccakSponge::squeeze(u8* out, usize len) noexcept {
-    if (len == 0u || !out) return;
+void KeccakSponge::squeeze(MutByteRef out) noexcept {
+    if (out.empty()) return;
     if (!m_squeezing) finalize_absorb();
-    for (usize i = 0u; i < len; ++i) {
+    for (usize i = 0u; i < out.size(); ++i) {
         if (m_pos == m_rate) {
             permute();
             m_pos = 0u;
@@ -124,87 +124,115 @@ void KeccakSponge::squeeze(u8* out, usize len) noexcept {
 
 } // namespace detail
 
-void Sha3_224::finalize(u8* out) noexcept {
-    if (out) m_sponge.squeeze(out, kDigestSize);
+void Sha3_224::finalize(StaticArray<u8, kDigestSize>& out) noexcept {
+    m_sponge.squeeze(out.as_mut_ref());
     reset();
+}
+
+Error Sha3_224::finalize_into(MutByteRef out) noexcept {
+    if (out.size() < kDigestSize) return Error{ErrorCode::InvalidArgument};
+    m_sponge.squeeze(out.slice(0u, kDigestSize));
+    reset();
+    return Error::ok();
 }
 
 StaticArray<u8, Sha3_224::kDigestSize> Sha3_224::finalize() noexcept {
     StaticArray<u8, kDigestSize> out{};
-    finalize(out.data());
+    finalize(out);
     return out;
 }
 
-StaticArray<u8, Sha3_224::kDigestSize> Sha3_224::hash(ArrayRef<u8> data) noexcept {
+StaticArray<u8, Sha3_224::kDigestSize> Sha3_224::hash(ByteRef data) noexcept {
     Sha3_224 ctx;
     ctx.update(data);
     return ctx.finalize();
 }
 
-void Sha3_256::finalize(u8* out) noexcept {
-    if (out) m_sponge.squeeze(out, kDigestSize);
+void Sha3_256::finalize(StaticArray<u8, kDigestSize>& out) noexcept {
+    m_sponge.squeeze(out.as_mut_ref());
     reset();
+}
+
+Error Sha3_256::finalize_into(MutByteRef out) noexcept {
+    if (out.size() < kDigestSize) return Error{ErrorCode::InvalidArgument};
+    m_sponge.squeeze(out.slice(0u, kDigestSize));
+    reset();
+    return Error::ok();
 }
 
 StaticArray<u8, Sha3_256::kDigestSize> Sha3_256::finalize() noexcept {
     StaticArray<u8, kDigestSize> out{};
-    finalize(out.data());
+    finalize(out);
     return out;
 }
 
-StaticArray<u8, Sha3_256::kDigestSize> Sha3_256::hash(ArrayRef<u8> data) noexcept {
+StaticArray<u8, Sha3_256::kDigestSize> Sha3_256::hash(ByteRef data) noexcept {
     Sha3_256 ctx;
     ctx.update(data);
     return ctx.finalize();
 }
 
-void Sha3_384::finalize(u8* out) noexcept {
-    if (out) m_sponge.squeeze(out, kDigestSize);
+void Sha3_384::finalize(StaticArray<u8, kDigestSize>& out) noexcept {
+    m_sponge.squeeze(out.as_mut_ref());
     reset();
+}
+
+Error Sha3_384::finalize_into(MutByteRef out) noexcept {
+    if (out.size() < kDigestSize) return Error{ErrorCode::InvalidArgument};
+    m_sponge.squeeze(out.slice(0u, kDigestSize));
+    reset();
+    return Error::ok();
 }
 
 StaticArray<u8, Sha3_384::kDigestSize> Sha3_384::finalize() noexcept {
     StaticArray<u8, kDigestSize> out{};
-    finalize(out.data());
+    finalize(out);
     return out;
 }
 
-StaticArray<u8, Sha3_384::kDigestSize> Sha3_384::hash(ArrayRef<u8> data) noexcept {
+StaticArray<u8, Sha3_384::kDigestSize> Sha3_384::hash(ByteRef data) noexcept {
     Sha3_384 ctx;
     ctx.update(data);
     return ctx.finalize();
 }
 
-void Sha3_512::finalize(u8* out) noexcept {
-    if (out) m_sponge.squeeze(out, kDigestSize);
+void Sha3_512::finalize(StaticArray<u8, kDigestSize>& out) noexcept {
+    m_sponge.squeeze(out.as_mut_ref());
     reset();
+}
+
+Error Sha3_512::finalize_into(MutByteRef out) noexcept {
+    if (out.size() < kDigestSize) return Error{ErrorCode::InvalidArgument};
+    m_sponge.squeeze(out.slice(0u, kDigestSize));
+    reset();
+    return Error::ok();
 }
 
 StaticArray<u8, Sha3_512::kDigestSize> Sha3_512::finalize() noexcept {
     StaticArray<u8, kDigestSize> out{};
-    finalize(out.data());
+    finalize(out);
     return out;
 }
 
-StaticArray<u8, Sha3_512::kDigestSize> Sha3_512::hash(ArrayRef<u8> data) noexcept {
+StaticArray<u8, Sha3_512::kDigestSize> Sha3_512::hash(ByteRef data) noexcept {
     Sha3_512 ctx;
     ctx.update(data);
     return ctx.finalize();
 }
 
-Array<u8> Shake128::xof(ArrayRef<u8> data, usize out_len, Allocator* alloc) {
+Array<u8> Shake128::xof(ByteRef data, usize out_len, Allocator* alloc) {
     Array<u8> out(out_len, u8{0u}, alloc);
     Shake128 ctx;
     ctx.update(data);
-    ctx.squeeze(out.data(), out_len);
+    ctx.squeeze(out.as_mut_ref());
     return out;
 }
 
-Array<u8> Shake256::xof(ArrayRef<u8> data, usize out_len, Allocator* alloc) {
+Array<u8> Shake256::xof(ByteRef data, usize out_len, Allocator* alloc) {
     Array<u8> out(out_len, u8{0u}, alloc);
     Shake256 ctx;
     ctx.update(data);
-    ctx.squeeze(out.data(), out_len);
+    ctx.squeeze(out.as_mut_ref());
     return out;
 }
 

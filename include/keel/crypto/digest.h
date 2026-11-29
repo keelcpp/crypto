@@ -3,8 +3,9 @@
 #include "keel/array.h"
 #include "keel/core.h"
 #include "keel/crypto/sha3.h"
-#include "keel/optional.h"
+#include "keel/error.h"
 #include "keel/ref.h"
+#include "keel/result.h"
 #include "keel/static_array.h"
 
 namespace keel::crypto {
@@ -28,10 +29,10 @@ inline constexpr usize kMaxDigestBlockSize = 144u;
 
 // Case-insensitive parser supporting canonical and compact names
 // (e.g. "MD2", "MD5", "SHA-1"/"SHA1", "SHA-224"/"SHA224",
-// "SHA-256"/"SHA256", "SHA-384"/"SHA384", "SHA-512"/"SHA512").
-[[nodiscard]] Optional<DigestAlgorithm> parse_digest_algorithm(StringRef name) noexcept;
+// "SHA-256"/"SHA256", "SHA-384"/"SHA384", "SHA-512"/"SHA512", "SHA3-256").
+[[nodiscard]] Result<DigestAlgorithm> parse_digest_algorithm(StringRef name) noexcept;
 
-// Canonical standard name ("MD2", "MD5", "SHA-1", "SHA-224", "SHA-256", "SHA-384", "SHA-512").
+// Canonical standard name ("MD2", "MD5", "SHA-1", "SHA-224", "SHA-256", "SHA-384", "SHA-512", ...).
 [[nodiscard]] StringRef digest_algorithm_name(DigestAlgorithm alg) noexcept;
 
 [[nodiscard]] usize digest_output_size(DigestAlgorithm alg) noexcept;
@@ -51,21 +52,22 @@ public:
     Md2& operator=(const Md2&) noexcept = default;
 
     void reset() noexcept;
-    void update(const u8* data, usize len) noexcept;
-    void update(ArrayRef<u8> data) noexcept { update(data.data(), data.size()); }
+    void update(ByteRef data) noexcept;
     void update(StringRef data) noexcept {
-        update(reinterpret_cast<const u8*>(data.data()), data.size());
+        update(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
-    void finalize(u8* out) noexcept;
+    void finalize(StaticArray<u8, kDigestSize>& out) noexcept;
+    [[nodiscard]] Error finalize_into(MutByteRef out) noexcept;
     [[nodiscard]] StaticArray<u8, kDigestSize> finalize() noexcept;
 
-    [[nodiscard]] static StaticArray<u8, kDigestSize> hash(ArrayRef<u8> data) noexcept;
+    [[nodiscard]] static StaticArray<u8, kDigestSize> hash(ByteRef data) noexcept;
     [[nodiscard]] static StaticArray<u8, kDigestSize> hash(StringRef data) noexcept {
-        return hash(ArrayRef<u8>(reinterpret_cast<const u8*>(data.data()), data.size()));
+        return hash(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
 
 private:
     void transform(const u8 block[16]) noexcept;
+    void finalize_raw(u8 out[kDigestSize]) noexcept;
 
     u8 m_state[48];
     u8 m_checksum[16];
@@ -87,21 +89,22 @@ public:
     Md5& operator=(const Md5&) noexcept = default;
 
     void reset() noexcept;
-    void update(const u8* data, usize len) noexcept;
-    void update(ArrayRef<u8> data) noexcept { update(data.data(), data.size()); }
+    void update(ByteRef data) noexcept;
     void update(StringRef data) noexcept {
-        update(reinterpret_cast<const u8*>(data.data()), data.size());
+        update(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
-    void finalize(u8* out) noexcept;
+    void finalize(StaticArray<u8, kDigestSize>& out) noexcept;
+    [[nodiscard]] Error finalize_into(MutByteRef out) noexcept;
     [[nodiscard]] StaticArray<u8, kDigestSize> finalize() noexcept;
 
-    [[nodiscard]] static StaticArray<u8, kDigestSize> hash(ArrayRef<u8> data) noexcept;
+    [[nodiscard]] static StaticArray<u8, kDigestSize> hash(ByteRef data) noexcept;
     [[nodiscard]] static StaticArray<u8, kDigestSize> hash(StringRef data) noexcept {
-        return hash(ArrayRef<u8>(reinterpret_cast<const u8*>(data.data()), data.size()));
+        return hash(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
 
 private:
     void transform(const u8 block[64]) noexcept;
+    void finalize_raw(u8 out[kDigestSize]) noexcept;
 
     u32 m_state[4];
     u64 m_total_bytes;
@@ -123,21 +126,22 @@ public:
     Sha1& operator=(const Sha1&) noexcept = default;
 
     void reset() noexcept;
-    void update(const u8* data, usize len) noexcept;
-    void update(ArrayRef<u8> data) noexcept { update(data.data(), data.size()); }
+    void update(ByteRef data) noexcept;
     void update(StringRef data) noexcept {
-        update(reinterpret_cast<const u8*>(data.data()), data.size());
+        update(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
-    void finalize(u8* out) noexcept;
+    void finalize(StaticArray<u8, kDigestSize>& out) noexcept;
+    [[nodiscard]] Error finalize_into(MutByteRef out) noexcept;
     [[nodiscard]] StaticArray<u8, kDigestSize> finalize() noexcept;
 
-    [[nodiscard]] static StaticArray<u8, kDigestSize> hash(ArrayRef<u8> data) noexcept;
+    [[nodiscard]] static StaticArray<u8, kDigestSize> hash(ByteRef data) noexcept;
     [[nodiscard]] static StaticArray<u8, kDigestSize> hash(StringRef data) noexcept {
-        return hash(ArrayRef<u8>(reinterpret_cast<const u8*>(data.data()), data.size()));
+        return hash(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
 
 private:
     void transform(const u8 block[64]) noexcept;
+    void finalize_raw(u8 out[kDigestSize]) noexcept;
 
     u32 m_state[5];
     u64 m_total_bytes;
@@ -159,17 +163,17 @@ public:
     Sha256& operator=(const Sha256&) noexcept = default;
 
     void reset() noexcept;
-    void update(const u8* data, usize len) noexcept;
-    void update(ArrayRef<u8> data) noexcept { update(data.data(), data.size()); }
+    void update(ByteRef data) noexcept;
     void update(StringRef data) noexcept {
-        update(reinterpret_cast<const u8*>(data.data()), data.size());
+        update(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
-    void finalize(u8* out) noexcept;
+    void finalize(StaticArray<u8, kDigestSize>& out) noexcept;
+    [[nodiscard]] Error finalize_into(MutByteRef out) noexcept;
     [[nodiscard]] StaticArray<u8, kDigestSize> finalize() noexcept;
 
-    [[nodiscard]] static StaticArray<u8, kDigestSize> hash(ArrayRef<u8> data) noexcept;
+    [[nodiscard]] static StaticArray<u8, kDigestSize> hash(ByteRef data) noexcept;
     [[nodiscard]] static StaticArray<u8, kDigestSize> hash(StringRef data) noexcept {
-        return hash(ArrayRef<u8>(reinterpret_cast<const u8*>(data.data()), data.size()));
+        return hash(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
 
 private:
@@ -198,17 +202,17 @@ public:
     Sha224& operator=(const Sha224&) noexcept = default;
 
     void reset() noexcept;
-    void update(const u8* data, usize len) noexcept;
-    void update(ArrayRef<u8> data) noexcept { update(data.data(), data.size()); }
+    void update(ByteRef data) noexcept;
     void update(StringRef data) noexcept {
-        update(reinterpret_cast<const u8*>(data.data()), data.size());
+        update(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
-    void finalize(u8* out) noexcept;
+    void finalize(StaticArray<u8, kDigestSize>& out) noexcept;
+    [[nodiscard]] Error finalize_into(MutByteRef out) noexcept;
     [[nodiscard]] StaticArray<u8, kDigestSize> finalize() noexcept;
 
-    [[nodiscard]] static StaticArray<u8, kDigestSize> hash(ArrayRef<u8> data) noexcept;
+    [[nodiscard]] static StaticArray<u8, kDigestSize> hash(ByteRef data) noexcept;
     [[nodiscard]] static StaticArray<u8, kDigestSize> hash(StringRef data) noexcept {
-        return hash(ArrayRef<u8>(reinterpret_cast<const u8*>(data.data()), data.size()));
+        return hash(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
 
 private:
@@ -229,17 +233,17 @@ public:
     Sha512& operator=(const Sha512&) noexcept = default;
 
     void reset() noexcept;
-    void update(const u8* data, usize len) noexcept;
-    void update(ArrayRef<u8> data) noexcept { update(data.data(), data.size()); }
+    void update(ByteRef data) noexcept;
     void update(StringRef data) noexcept {
-        update(reinterpret_cast<const u8*>(data.data()), data.size());
+        update(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
-    void finalize(u8* out) noexcept;
+    void finalize(StaticArray<u8, kDigestSize>& out) noexcept;
+    [[nodiscard]] Error finalize_into(MutByteRef out) noexcept;
     [[nodiscard]] StaticArray<u8, kDigestSize> finalize() noexcept;
 
-    [[nodiscard]] static StaticArray<u8, kDigestSize> hash(ArrayRef<u8> data) noexcept;
+    [[nodiscard]] static StaticArray<u8, kDigestSize> hash(ByteRef data) noexcept;
     [[nodiscard]] static StaticArray<u8, kDigestSize> hash(StringRef data) noexcept {
-        return hash(ArrayRef<u8>(reinterpret_cast<const u8*>(data.data()), data.size()));
+        return hash(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
 
 private:
@@ -269,17 +273,17 @@ public:
     Sha384& operator=(const Sha384&) noexcept = default;
 
     void reset() noexcept;
-    void update(const u8* data, usize len) noexcept;
-    void update(ArrayRef<u8> data) noexcept { update(data.data(), data.size()); }
+    void update(ByteRef data) noexcept;
     void update(StringRef data) noexcept {
-        update(reinterpret_cast<const u8*>(data.data()), data.size());
+        update(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
-    void finalize(u8* out) noexcept;
+    void finalize(StaticArray<u8, kDigestSize>& out) noexcept;
+    [[nodiscard]] Error finalize_into(MutByteRef out) noexcept;
     [[nodiscard]] StaticArray<u8, kDigestSize> finalize() noexcept;
 
-    [[nodiscard]] static StaticArray<u8, kDigestSize> hash(ArrayRef<u8> data) noexcept;
+    [[nodiscard]] static StaticArray<u8, kDigestSize> hash(ByteRef data) noexcept;
     [[nodiscard]] static StaticArray<u8, kDigestSize> hash(StringRef data) noexcept {
-        return hash(ArrayRef<u8>(reinterpret_cast<const u8*>(data.data()), data.size()));
+        return hash(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
 
 private:
@@ -295,8 +299,10 @@ public:
     ~Digest() noexcept;
     Digest(const Digest& other) noexcept;
     Digest& operator=(const Digest& other) noexcept;
+    Digest(Digest&& other) noexcept;
+    Digest& operator=(Digest&& other) noexcept;
 
-    [[nodiscard]] static Optional<Digest> create(StringRef alg_name) noexcept;
+    [[nodiscard]] static Result<Digest> create(StringRef alg_name) noexcept;
 
     [[nodiscard]] DigestAlgorithm algorithm() const noexcept { return m_alg; }
     [[nodiscard]] StringRef algorithm_name() const noexcept { return digest_algorithm_name(m_alg); }
@@ -304,20 +310,18 @@ public:
     [[nodiscard]] usize block_size() const noexcept { return digest_block_size(m_alg); }
 
     void reset() noexcept;
-    void update(const u8* data, usize len) noexcept;
-    void update(ArrayRef<u8> data) noexcept { update(data.data(), data.size()); }
+    void update(ByteRef data) noexcept;
     void update(StringRef data) noexcept {
-        update(reinterpret_cast<const u8*>(data.data()), data.size());
+        update(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
 
     // Writes output_size() bytes into `out` (must have size >= output_size()) and resets state.
-    // Returns number of bytes written (0 if out.size() < output_size()).
-    usize finalize(MutArrayRef<u8> out) noexcept;
+    [[nodiscard]] Error finalize_into(MutByteRef out) noexcept;
 
     // Allocates an Array<u8> of length output_size() and resets state.
     [[nodiscard]] Array<u8> finalize(Allocator* alloc = nullptr);
 
-    [[nodiscard]] static Array<u8> hash(DigestAlgorithm alg, ArrayRef<u8> data, Allocator* alloc = nullptr);
+    [[nodiscard]] static Array<u8> hash(DigestAlgorithm alg, ByteRef data, Allocator* alloc = nullptr);
 
 private:
     union Storage {
@@ -345,20 +349,20 @@ private:
 };
 
 // Convenience one-shot helpers
-[[nodiscard]] inline StaticArray<u8, 16> md2(ArrayRef<u8> data) noexcept { return Md2::hash(data); }
-[[nodiscard]] inline StaticArray<u8, 16> md5(ArrayRef<u8> data) noexcept { return Md5::hash(data); }
-[[nodiscard]] inline StaticArray<u8, 20> sha1(ArrayRef<u8> data) noexcept { return Sha1::hash(data); }
-[[nodiscard]] inline StaticArray<u8, 28> sha224(ArrayRef<u8> data) noexcept { return Sha224::hash(data); }
-[[nodiscard]] inline StaticArray<u8, 32> sha256(ArrayRef<u8> data) noexcept { return Sha256::hash(data); }
-[[nodiscard]] inline StaticArray<u8, 48> sha384(ArrayRef<u8> data) noexcept { return Sha384::hash(data); }
-[[nodiscard]] inline StaticArray<u8, 64> sha512(ArrayRef<u8> data) noexcept { return Sha512::hash(data); }
+[[nodiscard]] inline StaticArray<u8, 16u> md2(ByteRef data) noexcept { return Md2::hash(data); }
+[[nodiscard]] inline StaticArray<u8, 16u> md5(ByteRef data) noexcept { return Md5::hash(data); }
+[[nodiscard]] inline StaticArray<u8, 20u> sha1(ByteRef data) noexcept { return Sha1::hash(data); }
+[[nodiscard]] inline StaticArray<u8, 28u> sha224(ByteRef data) noexcept { return Sha224::hash(data); }
+[[nodiscard]] inline StaticArray<u8, 32u> sha256(ByteRef data) noexcept { return Sha256::hash(data); }
+[[nodiscard]] inline StaticArray<u8, 48u> sha384(ByteRef data) noexcept { return Sha384::hash(data); }
+[[nodiscard]] inline StaticArray<u8, 64u> sha512(ByteRef data) noexcept { return Sha512::hash(data); }
 
-[[nodiscard]] inline StaticArray<u8, 16> md2(StringRef data) noexcept { return Md2::hash(data); }
-[[nodiscard]] inline StaticArray<u8, 16> md5(StringRef data) noexcept { return Md5::hash(data); }
-[[nodiscard]] inline StaticArray<u8, 20> sha1(StringRef data) noexcept { return Sha1::hash(data); }
-[[nodiscard]] inline StaticArray<u8, 28> sha224(StringRef data) noexcept { return Sha224::hash(data); }
-[[nodiscard]] inline StaticArray<u8, 32> sha256(StringRef data) noexcept { return Sha256::hash(data); }
-[[nodiscard]] inline StaticArray<u8, 48> sha384(StringRef data) noexcept { return Sha384::hash(data); }
-[[nodiscard]] inline StaticArray<u8, 64> sha512(StringRef data) noexcept { return Sha512::hash(data); }
+[[nodiscard]] inline StaticArray<u8, 16u> md2(StringRef data) noexcept { return Md2::hash(data); }
+[[nodiscard]] inline StaticArray<u8, 16u> md5(StringRef data) noexcept { return Md5::hash(data); }
+[[nodiscard]] inline StaticArray<u8, 20u> sha1(StringRef data) noexcept { return Sha1::hash(data); }
+[[nodiscard]] inline StaticArray<u8, 28u> sha224(StringRef data) noexcept { return Sha224::hash(data); }
+[[nodiscard]] inline StaticArray<u8, 32u> sha256(StringRef data) noexcept { return Sha256::hash(data); }
+[[nodiscard]] inline StaticArray<u8, 48u> sha384(StringRef data) noexcept { return Sha384::hash(data); }
+[[nodiscard]] inline StaticArray<u8, 64u> sha512(StringRef data) noexcept { return Sha512::hash(data); }
 
 } // namespace keel::crypto

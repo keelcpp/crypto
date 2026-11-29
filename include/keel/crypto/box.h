@@ -2,8 +2,10 @@
 
 #include "keel/array.h"
 #include "keel/core.h"
-#include "keel/optional.h"
+#include "keel/error.h"
 #include "keel/ref.h"
+#include "keel/result.h"
+#include "keel/static_array.h"
 
 namespace keel::crypto {
 
@@ -22,28 +24,29 @@ namespace keel::crypto {
 //    Cipher: XChaCha20-Poly1305.
 // ---------------------------------------------------------------------------
 
+inline constexpr usize kSecretBoxKeySize = 32u;
 inline constexpr usize kSecretBoxOverhead = 24u + 16u;
 inline constexpr usize kSealedBoxOverhead = 32u + 16u;
 
-[[nodiscard]] Optional<Array<u8>> secret_box_seal(const u8 key[32],
-                                                  ArrayRef<u8> plaintext,
-                                                  ArrayRef<u8> aad = {},
-                                                  Allocator* alloc = nullptr);
+[[nodiscard]] Result<Array<u8>> secret_box_seal(const StaticArray<u8, kSecretBoxKeySize>& key,
+                                                ByteRef plaintext,
+                                                ByteRef aad = {},
+                                                Allocator* alloc = nullptr);
 
-[[nodiscard]] Optional<Array<u8>> secret_box_open(const u8 key[32],
-                                                  ArrayRef<u8> sealed,
-                                                  ArrayRef<u8> aad = {},
-                                                  Allocator* alloc = nullptr);
+[[nodiscard]] Result<Array<u8>> secret_box_open(const StaticArray<u8, kSecretBoxKeySize>& key,
+                                                ByteRef sealed,
+                                                ByteRef aad = {},
+                                                Allocator* alloc = nullptr);
 
-[[nodiscard]] Optional<Array<u8>> sealed_box_seal(const u8 recipient_public[32],
-                                                  ArrayRef<u8> plaintext,
-                                                  ArrayRef<u8> aad = {},
-                                                  Allocator* alloc = nullptr);
+[[nodiscard]] Result<Array<u8>> sealed_box_seal(const StaticArray<u8, 32u>& recipient_public,
+                                                ByteRef plaintext,
+                                                ByteRef aad = {},
+                                                Allocator* alloc = nullptr);
 
-[[nodiscard]] Optional<Array<u8>> sealed_box_open(const u8 recipient_secret[32],
-                                                  const u8 recipient_public[32],
-                                                  ArrayRef<u8> sealed,
-                                                  ArrayRef<u8> aad = {},
-                                                  Allocator* alloc = nullptr);
+[[nodiscard]] Result<Array<u8>> sealed_box_open(const StaticArray<u8, 32u>& recipient_secret,
+                                                const StaticArray<u8, 32u>& recipient_public,
+                                                ByteRef sealed,
+                                                ByteRef aad = {},
+                                                Allocator* alloc = nullptr);
 
 } // namespace keel::crypto

@@ -2,7 +2,9 @@
 
 #include "keel/array.h"
 #include "keel/core.h"
+#include "keel/error.h"
 #include "keel/ref.h"
+#include "keel/result.h"
 #include "keel/static_array.h"
 
 namespace keel::crypto {
@@ -16,25 +18,31 @@ public:
     static constexpr usize kMaxDigestSize = 64u;
     static constexpr usize kMaxKeySize = 64u;
 
-    explicit Blake2b(usize out_len = 64u, ArrayRef<u8> key = {}) noexcept;
+    Blake2b() noexcept;
     ~Blake2b() noexcept;
-    Blake2b(const Blake2b&) noexcept = default;
-    Blake2b& operator=(const Blake2b&) noexcept = default;
 
-    // Returns false if out_len not in [1, 64] or key.size() > 64.
-    bool init(usize out_len = 64u, ArrayRef<u8> key = {}) noexcept;
-    void update(const u8* data, usize len) noexcept;
-    void update(ArrayRef<u8> data) noexcept { update(data.data(), data.size()); }
+    Blake2b(const Blake2b&) = delete;
+    Blake2b& operator=(const Blake2b&) = delete;
+    Blake2b(Blake2b&& other) noexcept;
+    Blake2b& operator=(Blake2b&& other) noexcept;
+
+    [[nodiscard]] static Result<Blake2b> create(usize out_len = 64u, ByteRef key = {}) noexcept;
+
+    // Returns ErrorCode::InvalidArgument if out_len not in [1, 64] or key.size() > 64.
+    [[nodiscard]] Error init(usize out_len = 64u, ByteRef key = {}) noexcept;
+
+    void update(ByteRef data) noexcept;
     void update(StringRef data) noexcept {
-        update(reinterpret_cast<const u8*>(data.data()), data.size());
+        update(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
-    void finalize(u8* out) noexcept;
-    [[nodiscard]] Array<u8> finalize(Allocator* alloc = nullptr);
+
+    [[nodiscard]] Error finalize_into(MutByteRef out) noexcept;
+    [[nodiscard]] Result<Array<u8>> finalize(Allocator* alloc = nullptr);
 
     [[nodiscard]] usize output_size() const noexcept { return m_out_len; }
 
-    [[nodiscard]] static Array<u8> hash(ArrayRef<u8> data, usize out_len = 64u,
-                                        ArrayRef<u8> key = {}, Allocator* alloc = nullptr);
+    [[nodiscard]] static Result<Array<u8>> hash(ByteRef data, usize out_len = 64u,
+                                                ByteRef key = {}, Allocator* alloc = nullptr);
 
 private:
     void compress(const u8 block[128], bool is_last) noexcept;
@@ -43,7 +51,7 @@ private:
     u64 m_t[2] = {};
     u8 m_buf[128] = {};
     usize m_buf_len = 0u;
-    usize m_out_len = 64u;
+    usize m_out_len = 0u;
 };
 
 // ---------------------------------------------------------------------------
@@ -55,25 +63,31 @@ public:
     static constexpr usize kMaxDigestSize = 32u;
     static constexpr usize kMaxKeySize = 32u;
 
-    explicit Blake2s(usize out_len = 32u, ArrayRef<u8> key = {}) noexcept;
+    Blake2s() noexcept;
     ~Blake2s() noexcept;
-    Blake2s(const Blake2s&) noexcept = default;
-    Blake2s& operator=(const Blake2s&) noexcept = default;
 
-    // Returns false if out_len not in [1, 32] or key.size() > 32.
-    bool init(usize out_len = 32u, ArrayRef<u8> key = {}) noexcept;
-    void update(const u8* data, usize len) noexcept;
-    void update(ArrayRef<u8> data) noexcept { update(data.data(), data.size()); }
+    Blake2s(const Blake2s&) = delete;
+    Blake2s& operator=(const Blake2s&) = delete;
+    Blake2s(Blake2s&& other) noexcept;
+    Blake2s& operator=(Blake2s&& other) noexcept;
+
+    [[nodiscard]] static Result<Blake2s> create(usize out_len = 32u, ByteRef key = {}) noexcept;
+
+    // Returns ErrorCode::InvalidArgument if out_len not in [1, 32] or key.size() > 32.
+    [[nodiscard]] Error init(usize out_len = 32u, ByteRef key = {}) noexcept;
+
+    void update(ByteRef data) noexcept;
     void update(StringRef data) noexcept {
-        update(reinterpret_cast<const u8*>(data.data()), data.size());
+        update(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
-    void finalize(u8* out) noexcept;
-    [[nodiscard]] Array<u8> finalize(Allocator* alloc = nullptr);
+
+    [[nodiscard]] Error finalize_into(MutByteRef out) noexcept;
+    [[nodiscard]] Result<Array<u8>> finalize(Allocator* alloc = nullptr);
 
     [[nodiscard]] usize output_size() const noexcept { return m_out_len; }
 
-    [[nodiscard]] static Array<u8> hash(ArrayRef<u8> data, usize out_len = 32u,
-                                        ArrayRef<u8> key = {}, Allocator* alloc = nullptr);
+    [[nodiscard]] static Result<Array<u8>> hash(ByteRef data, usize out_len = 32u,
+                                                ByteRef key = {}, Allocator* alloc = nullptr);
 
 private:
     void compress(const u8 block[64], bool is_last) noexcept;
@@ -82,7 +96,7 @@ private:
     u32 m_t[2] = {};
     u8 m_buf[64] = {};
     usize m_buf_len = 0u;
-    usize m_out_len = 32u;
+    usize m_out_len = 0u;
 };
 
 // ---------------------------------------------------------------------------
@@ -98,33 +112,36 @@ public:
 
     Blake3() noexcept;
     ~Blake3() noexcept;
-    Blake3(const Blake3&) noexcept = default;
-    Blake3& operator=(const Blake3&) noexcept = default;
 
-    [[nodiscard]] static Blake3 keyed(const u8 key[32]) noexcept;
+    Blake3(const Blake3&) = delete;
+    Blake3& operator=(const Blake3&) = delete;
+    Blake3(Blake3&& other) noexcept;
+    Blake3& operator=(Blake3&& other) noexcept;
+
+    [[nodiscard]] static Blake3 keyed(const StaticArray<u8, kKeySize>& key) noexcept;
     [[nodiscard]] static Blake3 derive_key(StringRef context) noexcept;
 
     void reset() noexcept;
-    void update(const u8* data, usize len) noexcept;
-    void update(ArrayRef<u8> data) noexcept { update(data.data(), data.size()); }
+    void update(ByteRef data) noexcept;
     void update(StringRef data) noexcept {
-        update(reinterpret_cast<const u8*>(data.data()), data.size());
+        update(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
 
-    // Writes `out_len` XOF bytes starting at byte offset `seek` (default 0).
+    // Writes `out.size()` XOF bytes starting at byte offset `seek` (default 0).
     // Does not mutate state, so finalize may be called multiple times.
-    void finalize(u8* out, usize out_len, u64 seek = 0u) const noexcept;
-    [[nodiscard]] StaticArray<u8, 32u> finalize() const noexcept;
+    void finalize_into(MutByteRef out, u64 seek = 0u) const noexcept;
+    void finalize(StaticArray<u8, kDefaultDigestSize>& out) const noexcept;
+    [[nodiscard]] StaticArray<u8, kDefaultDigestSize> finalize() const noexcept;
     [[nodiscard]] Array<u8> finalize_xof(usize out_len, u64 seek = 0u,
                                          Allocator* alloc = nullptr) const;
 
-    [[nodiscard]] static StaticArray<u8, 32u> hash(ArrayRef<u8> data) noexcept;
-    [[nodiscard]] static StaticArray<u8, 32u> hash(StringRef data) noexcept {
-        return hash(ArrayRef<u8>(reinterpret_cast<const u8*>(data.data()), data.size()));
+    [[nodiscard]] static StaticArray<u8, kDefaultDigestSize> hash(ByteRef data) noexcept;
+    [[nodiscard]] static StaticArray<u8, kDefaultDigestSize> hash(StringRef data) noexcept {
+        return hash(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
-    [[nodiscard]] static StaticArray<u8, 32u> keyed_hash(const u8 key[32],
-                                                         ArrayRef<u8> data) noexcept;
-    [[nodiscard]] static Array<u8> derive(StringRef context, ArrayRef<u8> key_material,
+    [[nodiscard]] static StaticArray<u8, kDefaultDigestSize> keyed_hash(
+        const StaticArray<u8, kKeySize>& key, ByteRef data) noexcept;
+    [[nodiscard]] static Array<u8> derive(StringRef context, ByteRef key_material,
                                           usize out_len = 32u, Allocator* alloc = nullptr);
 
 private:
@@ -139,6 +156,7 @@ private:
 
     void init_internal(const u32 key_words[8], u8 flags) noexcept;
     void add_chunk_cv(u32 new_cv[8], u64 total_chunks) noexcept;
+    void wipe() noexcept;
 
     u32 m_key_words[8] = {};
     ChunkState m_chunk = {};
@@ -148,10 +166,10 @@ private:
 };
 
 // Convenience one-shot helpers
-[[nodiscard]] StaticArray<u8, 32u> blake2b_256(ArrayRef<u8> data) noexcept;
-[[nodiscard]] StaticArray<u8, 64u> blake2b_512(ArrayRef<u8> data) noexcept;
-[[nodiscard]] StaticArray<u8, 32u> blake2s_256(ArrayRef<u8> data) noexcept;
-[[nodiscard]] inline StaticArray<u8, 32u> blake3(ArrayRef<u8> data) noexcept { return Blake3::hash(data); }
+[[nodiscard]] StaticArray<u8, 32u> blake2b_256(ByteRef data) noexcept;
+[[nodiscard]] StaticArray<u8, 64u> blake2b_512(ByteRef data) noexcept;
+[[nodiscard]] StaticArray<u8, 32u> blake2s_256(ByteRef data) noexcept;
+[[nodiscard]] inline StaticArray<u8, 32u> blake3(ByteRef data) noexcept { return Blake3::hash(data); }
 [[nodiscard]] inline StaticArray<u8, 32u> blake3(StringRef data) noexcept { return Blake3::hash(data); }
 
 } // namespace keel::crypto

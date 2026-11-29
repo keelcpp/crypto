@@ -100,46 +100,48 @@ void compress_block(Block& out, const Block& x, const Block& y, bool xor_with_ol
     } else {
         for (usize i = 0u; i < kBlockU64s; ++i) out.v[i] = r.v[i] ^ z.v[i];
     }
-    secure_zero(&r, sizeof(r));
-    secure_zero(&z, sizeof(z));
+    detail::secure_zero_raw(&r, sizeof(r));
+    detail::secure_zero_raw(&z, sizeof(z));
 }
 
 // RFC 9106 §3.3 variable-length hash function H'(in, out_len)
-void blake2b_long(u8* out, usize out_len, ArrayRef<u8> in) noexcept {
+void blake2b_long(u8* out, usize out_len, ByteRef in) noexcept {
     u8 len_le[4];
     store_le32(len_le, as<u32>(out_len));
     if (out_len <= 64u) {
-        Blake2b b(out_len);
-        b.update(len_le, 4u);
+        Blake2b b;
+        (void)b.init(out_len);
+        b.update(ByteRef(len_le, 4u));
         b.update(in);
-        b.finalize(out);
+        (void)b.finalize_into(MutByteRef(out, out_len));
         return;
     }
 
     u8 v_buf[64];
     {
-        Blake2b b(64u);
-        b.update(len_le, 4u);
+        Blake2b b;
+        b.update(ByteRef(len_le, 4u));
         b.update(in);
-        b.finalize(v_buf);
+        (void)b.finalize_into(MutByteRef(v_buf, 64u));
     }
     mem_copy(out, v_buf, 32u);
     usize written = 32u;
     usize rem = out_len - 32u;
 
     while (rem > 64u) {
-        Blake2b b(64u);
-        b.update(v_buf, 64u);
-        b.finalize(v_buf);
+        Blake2b b;
+        b.update(ByteRef(v_buf, 64u));
+        (void)b.finalize_into(MutByteRef(v_buf, 64u));
         mem_copy(out + written, v_buf, 32u);
         written += 32u;
         rem -= 32u;
     }
 
-    Blake2b b(rem);
-    b.update(v_buf, 64u);
-    b.finalize(out + written);
-    secure_zero(v_buf, sizeof(v_buf));
+    Blake2b b;
+    (void)b.init(rem);
+    b.update(ByteRef(v_buf, 64u));
+    (void)b.finalize_into(MutByteRef(out + written, rem));
+    detail::secure_zero_raw(v_buf, sizeof(v_buf));
 }
 
 void next_addresses(Block& addr_block, Block& input_block, const Block& zero_block) noexcept {
@@ -147,7 +149,7 @@ void next_addresses(Block& addr_block, Block& input_block, const Block& zero_blo
     Block tmp{};
     compress_block(tmp, zero_block, input_block, false);
     compress_block(addr_block, zero_block, tmp, false);
-    secure_zero(&tmp, sizeof(tmp));
+    detail::secure_zero_raw(&tmp, sizeof(tmp));
 }
 
 u32 index_alpha(u32 pass, u32 slice, u32 index, u32 lane_length, u32 segment_length,
@@ -181,27 +183,27 @@ u32 index_alpha(u32 pass, u32 slice, u32 index, u32 lane_length, u32 segment_len
 
 } // namespace
 
-Optional<Array<u8>> argon2(const Argon2Params& params,
-                           ArrayRef<u8> password,
-                           ArrayRef<u8> salt,
-                           ArrayRef<u8> secret,
-                           ArrayRef<u8> associated_data,
-                           Allocator* alloc) {
+Result<Array<u8>> argon2(ByteRef password,
+                         ByteRef salt,
+                         const Argon2Params& params,
+                         ByteRef secret,
+                         ByteRef associated_data,
+                         Allocator* alloc) {
     if (params.parallelism == 0u || params.parallelism > 0x00FFFFFFu ||
         params.iterations == 0u || params.tag_len < 4u) {
-        return Optional<Array<u8>>{};
+        return Error{ErrorCode::InvalidArgument};
     }
     if (as<u64>(params.memory_kib) < u64{8u} * as<u64>(params.parallelism)) {
-        return Optional<Array<u8>>{};
+        return Error{ErrorCode::InvalidArgument};
     }
     constexpr u64 kMaxU32 = 0xFFFFFFFFull;
     if (as<u64>(password.size()) > kMaxU32 || as<u64>(salt.size()) > kMaxU32 ||
         as<u64>(secret.size()) > kMaxU32 || as<u64>(associated_data.size()) > kMaxU32) {
-        return Optional<Array<u8>>{};
+        return Error{ErrorCode::InvalidArgument};
     }
     const u32 type_u32 = as<u32>(params.type);
     if (type_u32 > 2u) {
-        return Optional<Array<u8>>{};
+        return Error{ErrorCode::InvalidArgument};
     }
 
     const u32 lanes = params.parallelism;
@@ -212,11 +214,11 @@ Optional<Array<u8>> argon2(const Argon2Params& params,
     // 1. Compute H_0 = BLAKE2b-512(...)
     u8 h0[64];
     {
-        Blake2b b(64u);
+        Blake2b b;
         u8 tmp[4];
         auto feed32 = [&](u32 x) {
             store_le32(tmp, x);
-            b.update(tmp, 4u);
+            b.update(ByteRef(tmp, 4u));
         };
         feed32(lanes);
         feed32(params.tag_len);
@@ -232,7 +234,7 @@ Optional<Array<u8>> argon2(const Argon2Params& params,
         if (!secret.empty()) b.update(secret);
         feed32(as<u32>(associated_data.size()));
         if (!associated_data.empty()) b.update(associated_data);
-        b.finalize(h0);
+        (void)b.finalize_into(MutByteRef(h0, 64u));
     }
 
     // 2. Allocate memory_blocks 1024-byte blocks and fill first 2 blocks of each lane.
@@ -244,16 +246,16 @@ Optional<Array<u8>> argon2(const Argon2Params& params,
         store_le32(seed_in + 68u, l);
         for (u32 idx = 0u; idx < 2u; ++idx) {
             store_le32(seed_in + 64u, idx);
-            blake2b_long(raw_blk, kBlockBytes, ArrayRef<u8>(seed_in, 72u));
+            blake2b_long(raw_blk, kBlockBytes, ByteRef(seed_in, 72u));
             Block& dst = mem[as<usize>(l) * as<usize>(lane_length) + as<usize>(idx)];
             for (usize k = 0u; k < kBlockU64s; ++k) {
                 dst.v[k] = load_le64(raw_blk + k * 8u);
             }
         }
     }
-    secure_zero(h0, sizeof(h0));
-    secure_zero(seed_in, sizeof(seed_in));
-    secure_zero(raw_blk, sizeof(raw_blk));
+    detail::secure_zero_raw(h0, sizeof(h0));
+    detail::secure_zero_raw(seed_in, sizeof(seed_in));
+    detail::secure_zero_raw(raw_blk, sizeof(raw_blk));
 
     // 3. Fill memory across iterations, slices, and lanes.
     const Block zero_block{};
@@ -319,13 +321,13 @@ Optional<Array<u8>> argon2(const Argon2Params& params,
     for (usize k = 0u; k < kBlockU64s; ++k) store_le64(final_bytes + k * 8u, final_blk.v[k]);
 
     Array<u8> tag(as<usize>(params.tag_len), u8{0u}, alloc);
-    blake2b_long(tag.data(), tag.size(), ArrayRef<u8>(final_bytes, kBlockBytes));
+    blake2b_long(tag.data(), tag.size(), ByteRef(final_bytes, kBlockBytes));
 
-    secure_zero(mem.data(), mem.size() * sizeof(Block));
-    secure_zero(&final_blk, sizeof(final_blk));
-    secure_zero(&addr_block, sizeof(addr_block));
-    secure_zero(&input_block, sizeof(input_block));
-    secure_zero(final_bytes, sizeof(final_bytes));
+    secure_zero_slice(mem.as_mut_ref());
+    detail::secure_zero_raw(&final_blk, sizeof(final_blk));
+    detail::secure_zero_raw(&addr_block, sizeof(addr_block));
+    detail::secure_zero_raw(&input_block, sizeof(input_block));
+    detail::secure_zero_raw(final_bytes, sizeof(final_bytes));
     return tag;
 }
 

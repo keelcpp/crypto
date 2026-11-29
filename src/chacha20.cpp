@@ -58,16 +58,19 @@ void poly1305_pad16(Poly1305& poly, usize len) noexcept {
     const usize rem = len % 16u;
     if (rem != 0u) {
         static constexpr u8 kZeros[16] = {};
-        poly.update(kZeros, 16u - rem);
+        poly.update(ByteRef(kZeros, 16u - rem));
     }
 }
 
-void compute_aead_tag(const u8 key[32], const u8 nonce[12], ArrayRef<u8> aad,
-                      ArrayRef<u8> ciphertext, u8 tag_out[16]) noexcept {
-    u8 otk_block[64];
-    chacha20_block(key, 0u, nonce, otk_block);
+void compute_aead_tag(const StaticArray<u8, kChaCha20KeySize>& key,
+                      const StaticArray<u8, kChaCha20NonceSize>& nonce,
+                      ByteRef aad, ByteRef ciphertext,
+                      StaticArray<u8, kPoly1305TagSize>& tag_out) noexcept {
+    StaticArray<u8, 64u> otk_block = chacha20_block(key, 0u, nonce);
+    StaticArray<u8, 32u> otk{};
+    mem_copy(otk.data(), otk_block.data(), 32u);
 
-    Poly1305 poly(otk_block);
+    Poly1305 poly(otk);
     poly.update(aad);
     poly1305_pad16(poly, aad.size());
     poly.update(ciphertext);
@@ -76,34 +79,48 @@ void compute_aead_tag(const u8 key[32], const u8 nonce[12], ArrayRef<u8> aad,
     u8 lens[16];
     store_le64(lens, as<u64>(aad.size()));
     store_le64(lens + 8u, as<u64>(ciphertext.size()));
-    poly.update(lens, 16u);
+    poly.update(ByteRef(lens, 16u));
     poly.finalize(tag_out);
 
-    secure_zero(otk_block, sizeof(otk_block));
+    secure_zero(otk_block.as_mut_ref());
+    secure_zero(otk.as_mut_ref());
 }
 
 } // namespace
 
-void chacha20_block(const u8 key[32], u32 counter, const u8 nonce[12], u8 out[64]) noexcept {
+void chacha20_block(const StaticArray<u8, kChaCha20KeySize>& key, u32 counter,
+                    const StaticArray<u8, kChaCha20NonceSize>& nonce,
+                    StaticArray<u8, kChaCha20BlockSize>& out) noexcept {
+    const u8* k = key.data();
+    const u8* n = nonce.data();
     u32 init[16] = {
         0x61707865u, 0x3320646Eu, 0x79622D32u, 0x6B206574u,
-        load_le32(key + 0u),  load_le32(key + 4u),  load_le32(key + 8u),  load_le32(key + 12u),
-        load_le32(key + 16u), load_le32(key + 20u), load_le32(key + 24u), load_le32(key + 28u),
+        load_le32(k + 0u),  load_le32(k + 4u),  load_le32(k + 8u),  load_le32(k + 12u),
+        load_le32(k + 16u), load_le32(k + 20u), load_le32(k + 24u), load_le32(k + 28u),
         counter,
-        load_le32(nonce + 0u), load_le32(nonce + 4u), load_le32(nonce + 8u),
+        load_le32(n + 0u), load_le32(n + 4u), load_le32(n + 8u),
     };
     u32 work[16];
     mem_copy(work, init, sizeof(init));
     chacha20_core(work);
-    for (usize i = 0u; i < 16u; ++i) store_le32(out + 4u * i, work[i] + init[i]);
-    secure_zero(init, sizeof(init));
-    secure_zero(work, sizeof(work));
+    for (usize i = 0u; i < 16u; ++i) store_le32(out.data() + 4u * i, work[i] + init[i]);
+    detail::secure_zero_raw(init, sizeof(init));
+    detail::secure_zero_raw(work, sizeof(work));
 }
 
-bool chacha20_xor(const u8 key[32], u32 counter, const u8 nonce[12],
-                  ArrayRef<u8> in, MutArrayRef<u8> out) noexcept {
-    if (in.size() != out.size()) return false;
-    u8 ks[64];
+StaticArray<u8, kChaCha20BlockSize> chacha20_block(
+    const StaticArray<u8, kChaCha20KeySize>& key, u32 counter,
+    const StaticArray<u8, kChaCha20NonceSize>& nonce) noexcept {
+    StaticArray<u8, kChaCha20BlockSize> out{};
+    chacha20_block(key, counter, nonce, out);
+    return out;
+}
+
+Error chacha20_xor(const StaticArray<u8, kChaCha20KeySize>& key, u32 counter,
+                   const StaticArray<u8, kChaCha20NonceSize>& nonce,
+                   ByteRef in, MutByteRef out) noexcept {
+    if (in.size() != out.size()) return Error{ErrorCode::InvalidArgument};
+    StaticArray<u8, 64u> ks{};
     usize off = 0u;
     u32 ctr = counter;
     while (off < in.size()) {
@@ -113,50 +130,88 @@ bool chacha20_xor(const u8 key[32], u32 counter, const u8 nonce[12],
         for (usize i = 0u; i < n; ++i) out[off + i] = as<u8>(in[off + i] ^ ks[i]);
         off += n;
     }
-    secure_zero(ks, sizeof(ks));
-    return true;
+    secure_zero(ks.as_mut_ref());
+    return Error::ok();
 }
 
-void hchacha20(const u8 key[32], const u8 nonce[16], u8 out[32]) noexcept {
+void hchacha20(const StaticArray<u8, kChaCha20KeySize>& key,
+               const StaticArray<u8, kHChaCha20NonceSize>& nonce,
+               StaticArray<u8, kChaCha20KeySize>& out) noexcept {
+    const u8* k = key.data();
+    const u8* n = nonce.data();
     u32 state[16] = {
         0x61707865u, 0x3320646Eu, 0x79622D32u, 0x6B206574u,
-        load_le32(key + 0u),   load_le32(key + 4u),   load_le32(key + 8u),   load_le32(key + 12u),
-        load_le32(key + 16u),  load_le32(key + 20u),  load_le32(key + 24u),  load_le32(key + 28u),
-        load_le32(nonce + 0u), load_le32(nonce + 4u), load_le32(nonce + 8u), load_le32(nonce + 12u),
+        load_le32(k + 0u),  load_le32(k + 4u),  load_le32(k + 8u),  load_le32(k + 12u),
+        load_le32(k + 16u), load_le32(k + 20u), load_le32(k + 24u), load_le32(k + 28u),
+        load_le32(n + 0u),  load_le32(n + 4u),  load_le32(n + 8u),  load_le32(n + 12u),
     };
     chacha20_core(state);
-    store_le32(out + 0u, state[0]);
-    store_le32(out + 4u, state[1]);
-    store_le32(out + 8u, state[2]);
-    store_le32(out + 12u, state[3]);
-    store_le32(out + 16u, state[12]);
-    store_le32(out + 20u, state[13]);
-    store_le32(out + 24u, state[14]);
-    store_le32(out + 28u, state[15]);
-    secure_zero(state, sizeof(state));
+    u8* o = out.data();
+    store_le32(o + 0u, state[0]);
+    store_le32(o + 4u, state[1]);
+    store_le32(o + 8u, state[2]);
+    store_le32(o + 12u, state[3]);
+    store_le32(o + 16u, state[12]);
+    store_le32(o + 20u, state[13]);
+    store_le32(o + 24u, state[14]);
+    store_le32(o + 28u, state[15]);
+    detail::secure_zero_raw(state, sizeof(state));
 }
 
-Poly1305::~Poly1305() noexcept {
-    secure_zero(m_r, sizeof(m_r));
-    secure_zero(m_h, sizeof(m_h));
-    secure_zero(m_pad, sizeof(m_pad));
-    secure_zero(m_buf, sizeof(m_buf));
+StaticArray<u8, kChaCha20KeySize> hchacha20(
+    const StaticArray<u8, kChaCha20KeySize>& key,
+    const StaticArray<u8, kHChaCha20NonceSize>& nonce) noexcept {
+    StaticArray<u8, kChaCha20KeySize> out{};
+    hchacha20(key, nonce, out);
+    return out;
+}
+
+void Poly1305::wipe() noexcept {
+    detail::secure_zero_raw(m_r, sizeof(m_r));
+    detail::secure_zero_raw(m_h, sizeof(m_h));
+    detail::secure_zero_raw(m_pad, sizeof(m_pad));
+    detail::secure_zero_raw(m_buf, sizeof(m_buf));
     m_buf_len = 0u;
 }
 
-void Poly1305::init(const u8 key[32]) noexcept {
-    // Clamp r per RFC 8439 §2.5 and split into five 26-bit limbs.
-    m_r[0] = load_le32(key + 0u) & 0x03FFFFFFu;
-    m_r[1] = (load_le32(key + 3u) >> 2u) & 0x03FFFF03u;
-    m_r[2] = (load_le32(key + 6u) >> 4u) & 0x03FFC0FFu;
-    m_r[3] = (load_le32(key + 9u) >> 6u) & 0x03F03FFFu;
-    m_r[4] = (load_le32(key + 12u) >> 8u) & 0x000FFFFFu;
+Poly1305::~Poly1305() noexcept {
+    wipe();
+}
+
+Poly1305::Poly1305(Poly1305&& other) noexcept : m_buf_len(other.m_buf_len) {
+    mem_copy(m_r, other.m_r, sizeof(m_r));
+    mem_copy(m_h, other.m_h, sizeof(m_h));
+    mem_copy(m_pad, other.m_pad, sizeof(m_pad));
+    mem_copy(m_buf, other.m_buf, sizeof(m_buf));
+    other.wipe();
+}
+
+Poly1305& Poly1305::operator=(Poly1305&& other) noexcept {
+    if (this != &other) {
+        wipe();
+        mem_copy(m_r, other.m_r, sizeof(m_r));
+        mem_copy(m_h, other.m_h, sizeof(m_h));
+        mem_copy(m_pad, other.m_pad, sizeof(m_pad));
+        mem_copy(m_buf, other.m_buf, sizeof(m_buf));
+        m_buf_len = other.m_buf_len;
+        other.wipe();
+    }
+    return *this;
+}
+
+void Poly1305::init(const StaticArray<u8, kKeySize>& key) noexcept {
+    const u8* k = key.data();
+    m_r[0] = load_le32(k + 0u) & 0x03FFFFFFu;
+    m_r[1] = (load_le32(k + 3u) >> 2u) & 0x03FFFF03u;
+    m_r[2] = (load_le32(k + 6u) >> 4u) & 0x03FFC0FFu;
+    m_r[3] = (load_le32(k + 9u) >> 6u) & 0x03F03FFFu;
+    m_r[4] = (load_le32(k + 12u) >> 8u) & 0x000FFFFFu;
 
     for (usize i = 0u; i < 5u; ++i) m_h[i] = 0u;
-    m_pad[0] = load_le32(key + 16u);
-    m_pad[1] = load_le32(key + 20u);
-    m_pad[2] = load_le32(key + 24u);
-    m_pad[3] = load_le32(key + 28u);
+    m_pad[0] = load_le32(k + 16u);
+    m_pad[1] = load_le32(k + 20u);
+    m_pad[2] = load_le32(k + 24u);
+    m_pad[3] = load_le32(k + 28u);
     mem_zero(m_buf, sizeof(m_buf));
     m_buf_len = 0u;
 }
@@ -218,15 +273,17 @@ void Poly1305::process_block(const u8 block[16], bool is_final, usize len) noexc
     m_h[2] = h2;
     m_h[3] = h3;
     m_h[4] = h4;
-    secure_zero(tmp, sizeof(tmp));
+    detail::secure_zero_raw(tmp, sizeof(tmp));
 }
 
-void Poly1305::update(const u8* data, usize len) noexcept {
-    if (len == 0u || data == nullptr) return;
+void Poly1305::update(ByteRef data) noexcept {
+    if (data.empty()) return;
+    const usize len = data.size();
+    const u8* ptr = data.data();
     usize off = 0u;
     if (m_buf_len > 0u) {
         const usize take = (16u - m_buf_len < len) ? (16u - m_buf_len) : len;
-        mem_copy(m_buf + m_buf_len, data, take);
+        mem_copy(m_buf + m_buf_len, ptr, take);
         m_buf_len += take;
         off += take;
         if (m_buf_len == 16u) {
@@ -235,16 +292,16 @@ void Poly1305::update(const u8* data, usize len) noexcept {
         }
     }
     while (off + 16u <= len) {
-        process_block(data + off, false, 16u);
+        process_block(ptr + off, false, 16u);
         off += 16u;
     }
     if (off < len) {
         m_buf_len = len - off;
-        mem_copy(m_buf, data + off, m_buf_len);
+        mem_copy(m_buf, ptr + off, m_buf_len);
     }
 }
 
-void Poly1305::finalize(u8 tag_out[16]) noexcept {
+void Poly1305::finalize(StaticArray<u8, kTagSize>& tag_out) noexcept {
     if (m_buf_len > 0u) {
         process_block(m_buf, true, m_buf_len);
         m_buf_len = 0u;
@@ -272,7 +329,6 @@ void Poly1305::finalize(u8 tag_out[16]) noexcept {
     h0 &= 0x03FFFFFFu;
     h1 += c;
 
-    // Compute h + 5 - 2^130 and constant-time select.
     u32 g0 = h0 + 5u;
     c = g0 >> 26u;
     g0 &= 0x03FFFFFFu;
@@ -287,7 +343,6 @@ void Poly1305::finalize(u8 tag_out[16]) noexcept {
     g3 &= 0x03FFFFFFu;
     u32 g4 = h4 + c - (1u << 26u);
 
-    // If g4 underflowed, bit 31 is 1 -> keep h; otherwise select g.
     const u32 mask = (g4 >> 31u) - 1u;
     h0 = ct_select_u32(mask, g0, h0);
     h1 = ct_select_u32(mask, g1, h1);
@@ -295,87 +350,110 @@ void Poly1305::finalize(u8 tag_out[16]) noexcept {
     h3 = ct_select_u32(mask, g3, h3);
     h4 = ct_select_u32(mask, g4, h4);
 
-    // Pack 5 x 26-bit limbs into 4 x 32-bit words and add pad mod 2^128.
     const u32 f0_in = h0 | (h1 << 26u);
     const u32 f1_in = (h1 >> 6u) | (h2 << 20u);
     const u32 f2_in = (h2 >> 12u) | (h3 << 14u);
     const u32 f3_in = (h3 >> 18u) | (h4 << 8u);
 
+    u8* t = tag_out.data();
     u64 f = as<u64>(f0_in) + m_pad[0];
-    store_le32(tag_out + 0u, as<u32>(f));
+    store_le32(t + 0u, as<u32>(f));
     f = as<u64>(f1_in) + m_pad[1] + (f >> 32u);
-    store_le32(tag_out + 4u, as<u32>(f));
+    store_le32(t + 4u, as<u32>(f));
     f = as<u64>(f2_in) + m_pad[2] + (f >> 32u);
-    store_le32(tag_out + 8u, as<u32>(f));
+    store_le32(t + 8u, as<u32>(f));
     f = as<u64>(f3_in) + m_pad[3] + (f >> 32u);
-    store_le32(tag_out + 12u, as<u32>(f));
+    store_le32(t + 12u, as<u32>(f));
 
-    secure_zero(m_r, sizeof(m_r));
-    secure_zero(m_h, sizeof(m_h));
-    secure_zero(m_pad, sizeof(m_pad));
-    secure_zero(m_buf, sizeof(m_buf));
+    wipe();
 }
 
-StaticArray<u8, 16u> Poly1305::finalize() noexcept {
-    StaticArray<u8, 16u> tag{};
-    finalize(tag.data());
+StaticArray<u8, Poly1305::kTagSize> Poly1305::finalize() noexcept {
+    StaticArray<u8, kTagSize> tag{};
+    finalize(tag);
     return tag;
 }
 
-StaticArray<u8, 16u> Poly1305::mac(const u8 key[32], ArrayRef<u8> msg) noexcept {
+StaticArray<u8, Poly1305::kTagSize> Poly1305::mac(
+    const StaticArray<u8, kKeySize>& key, ByteRef msg) noexcept {
     Poly1305 p(key);
     p.update(msg);
     return p.finalize();
 }
 
-bool chacha20_poly1305_encrypt(const u8 key[32], const u8 nonce[12],
-                               ArrayRef<u8> aad, ArrayRef<u8> plaintext,
-                               MutArrayRef<u8> ciphertext, u8 tag_out[16]) noexcept {
-    if (plaintext.size() != ciphertext.size()) return false;
-    if (!chacha20_xor(key, 1u, nonce, plaintext, ciphertext)) return false;
-    compute_aead_tag(key, nonce, aad, ArrayRef<u8>(ciphertext.data(), ciphertext.size()), tag_out);
-    return true;
+Error Poly1305::verify(
+    const StaticArray<u8, kKeySize>& key, ByteRef msg,
+    const StaticArray<u8, kTagSize>& expected_tag) noexcept {
+    StaticArray<u8, kTagSize> computed = mac(key, msg);
+    const bool ok = ct_equal(computed.as_ref(), expected_tag.as_ref());
+    secure_zero(computed.as_mut_ref());
+    return ok ? Error::ok() : Error{ErrorCode::VerificationFailed};
 }
 
-bool chacha20_poly1305_decrypt(const u8 key[32], const u8 nonce[12],
-                               ArrayRef<u8> aad, ArrayRef<u8> ciphertext,
-                               const u8 tag[16], MutArrayRef<u8> plaintext) noexcept {
-    if (ciphertext.size() != plaintext.size()) return false;
-    u8 expected[16];
+Error chacha20_poly1305_encrypt(
+    const StaticArray<u8, kChaCha20KeySize>& key,
+    const StaticArray<u8, kChaCha20NonceSize>& nonce,
+    ByteRef aad, ByteRef plaintext,
+    MutByteRef ciphertext,
+    StaticArray<u8, kPoly1305TagSize>& tag_out) noexcept {
+    if (plaintext.size() != ciphertext.size()) return Error{ErrorCode::InvalidArgument};
+    KEEL_TRY(chacha20_xor(key, 1u, nonce, plaintext, ciphertext));
+    compute_aead_tag(key, nonce, aad, ByteRef(ciphertext.data(), ciphertext.size()), tag_out);
+    return Error::ok();
+}
+
+Error chacha20_poly1305_decrypt(
+    const StaticArray<u8, kChaCha20KeySize>& key,
+    const StaticArray<u8, kChaCha20NonceSize>& nonce,
+    ByteRef aad, ByteRef ciphertext,
+    const StaticArray<u8, kPoly1305TagSize>& tag,
+    MutByteRef plaintext) noexcept {
+    if (ciphertext.size() != plaintext.size()) return Error{ErrorCode::InvalidArgument};
+    StaticArray<u8, kPoly1305TagSize> expected{};
     compute_aead_tag(key, nonce, aad, ciphertext, expected);
-    const bool ok = ct_equal(expected, tag, 16u);
-    secure_zero(expected, sizeof(expected));
+    const bool ok = ct_equal(expected.as_ref(), tag.as_ref());
+    secure_zero(expected.as_mut_ref());
     if (!ok) {
-        if (!plaintext.empty()) secure_zero(plaintext.data(), plaintext.size());
-        return false;
+        if (!plaintext.empty()) secure_zero(plaintext);
+        return Error{ErrorCode::VerificationFailed};
     }
     return chacha20_xor(key, 1u, nonce, ciphertext, plaintext);
 }
 
-bool xchacha20_poly1305_encrypt(const u8 key[32], const u8 nonce[24],
-                                ArrayRef<u8> aad, ArrayRef<u8> plaintext,
-                                MutArrayRef<u8> ciphertext, u8 tag_out[16]) noexcept {
-    u8 subkey[32];
-    hchacha20(key, nonce, subkey);
-    u8 subnonce[12] = {};
-    mem_copy(subnonce + 4u, nonce + 16u, 8u);
-    const bool ok = chacha20_poly1305_encrypt(subkey, subnonce, aad, plaintext, ciphertext, tag_out);
-    secure_zero(subkey, sizeof(subkey));
-    secure_zero(subnonce, sizeof(subnonce));
-    return ok;
+Error xchacha20_poly1305_encrypt(
+    const StaticArray<u8, kChaCha20KeySize>& key,
+    const StaticArray<u8, kXChaCha20NonceSize>& nonce,
+    ByteRef aad, ByteRef plaintext,
+    MutByteRef ciphertext,
+    StaticArray<u8, kPoly1305TagSize>& tag_out) noexcept {
+    StaticArray<u8, kHChaCha20NonceSize> n16{};
+    mem_copy(n16.data(), nonce.data(), 16u);
+    StaticArray<u8, kChaCha20KeySize> subkey = hchacha20(key, n16);
+    StaticArray<u8, kChaCha20NonceSize> subnonce{};
+    mem_copy(subnonce.data() + 4u, nonce.data() + 16u, 8u);
+    const Error err = chacha20_poly1305_encrypt(subkey, subnonce, aad, plaintext, ciphertext, tag_out);
+    secure_zero(subkey.as_mut_ref());
+    secure_zero(subnonce.as_mut_ref());
+    secure_zero(n16.as_mut_ref());
+    return err;
 }
 
-bool xchacha20_poly1305_decrypt(const u8 key[32], const u8 nonce[24],
-                                ArrayRef<u8> aad, ArrayRef<u8> ciphertext,
-                                const u8 tag[16], MutArrayRef<u8> plaintext) noexcept {
-    u8 subkey[32];
-    hchacha20(key, nonce, subkey);
-    u8 subnonce[12] = {};
-    mem_copy(subnonce + 4u, nonce + 16u, 8u);
-    const bool ok = chacha20_poly1305_decrypt(subkey, subnonce, aad, ciphertext, tag, plaintext);
-    secure_zero(subkey, sizeof(subkey));
-    secure_zero(subnonce, sizeof(subnonce));
-    return ok;
+Error xchacha20_poly1305_decrypt(
+    const StaticArray<u8, kChaCha20KeySize>& key,
+    const StaticArray<u8, kXChaCha20NonceSize>& nonce,
+    ByteRef aad, ByteRef ciphertext,
+    const StaticArray<u8, kPoly1305TagSize>& tag,
+    MutByteRef plaintext) noexcept {
+    StaticArray<u8, kHChaCha20NonceSize> n16{};
+    mem_copy(n16.data(), nonce.data(), 16u);
+    StaticArray<u8, kChaCha20KeySize> subkey = hchacha20(key, n16);
+    StaticArray<u8, kChaCha20NonceSize> subnonce{};
+    mem_copy(subnonce.data() + 4u, nonce.data() + 16u, 8u);
+    const Error err = chacha20_poly1305_decrypt(subkey, subnonce, aad, ciphertext, tag, plaintext);
+    secure_zero(subkey.as_mut_ref());
+    secure_zero(subnonce.as_mut_ref());
+    secure_zero(n16.as_mut_ref());
+    return err;
 }
 
 } // namespace keel::crypto

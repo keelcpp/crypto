@@ -13,138 +13,157 @@ namespace {
 
 constexpr StringRef kSealedBoxInfo = "keel-sealed-box-v1";
 
-bool derive_sealed_box_keys(const u8 ephem_pub[32], const u8 recipient_pub[32],
-                            const u8 shared[32], u8 key_out[32], u8 nonce_out[24]) noexcept {
+Error derive_sealed_box_keys(const StaticArray<u8, 32u>& ephem_pub,
+                             const StaticArray<u8, 32u>& recipient_pub,
+                             const StaticArray<u8, 32u>& shared,
+                             StaticArray<u8, 32u>& key_out,
+                             StaticArray<u8, 24u>& nonce_out) {
     u8 salt[64];
-    mem_copy(salt, ephem_pub, 32u);
-    mem_copy(salt + 32u, recipient_pub, 32u);
-    const ArrayRef<u8> info_ref(reinterpret_cast<const u8*>(kSealedBoxInfo.data()),
-                                kSealedBoxInfo.size());
-    auto okm = hkdf(DigestAlgorithm::Sha256, ArrayRef<u8>(salt, 64u),
-                    ArrayRef<u8>(shared, 32u), info_ref, 56u);
-    const bool ok = okm.has_value() && okm->size() == 56u;
-    if (ok) {
-        mem_copy(key_out, okm->data(), 32u);
-        mem_copy(nonce_out, okm->data() + 32u, 24u);
-    }
-    secure_zero(salt, sizeof(salt));
-    if (okm.has_value()) secure_zero(okm->data(), okm->size());
-    return ok;
+    mem_copy(salt, ephem_pub.data(), 32u);
+    mem_copy(salt + 32u, recipient_pub.data(), 32u);
+    const ByteRef info_ref(reinterpret_cast<const u8*>(kSealedBoxInfo.data()),
+                           kSealedBoxInfo.size());
+    auto okm = hkdf(DigestAlgorithm::Sha256, ByteRef(salt, 64u),
+                    shared.as_ref(), info_ref, 56u);
+    detail::secure_zero_raw(salt, sizeof(salt));
+    if (!okm.is_ok()) return okm.error();
+
+    mem_copy(key_out.data(), okm.value().data(), 32u);
+    mem_copy(nonce_out.data(), okm.value().data() + 32u, 24u);
+    secure_zero(okm.value().as_mut_ref());
+    return Error::ok();
 }
 
 } // namespace
 
-Optional<Array<u8>> secret_box_seal(const u8 key[32], ArrayRef<u8> plaintext,
-                                    ArrayRef<u8> aad, Allocator* alloc) {
-    if (!key || plaintext.size() > Limits<usize>::kMax - kSecretBoxOverhead) {
-        return Optional<Array<u8>>{};
+Result<Array<u8>> secret_box_seal(const StaticArray<u8, kSecretBoxKeySize>& key,
+                                  ByteRef plaintext,
+                                  ByteRef aad,
+                                  Allocator* alloc) {
+    if (plaintext.size() > Limits<usize>::kMax - kSecretBoxOverhead) {
+        return Error{ErrorCode::Overflow};
     }
-    u8 nonce[24];
-    if (!random_bytes(nonce, 24u)) return Optional<Array<u8>>{};
+    StaticArray<u8, 24u> nonce{};
+    KEEL_TRY(random_bytes(nonce.as_mut_ref()));
 
     Array<u8> out(kSecretBoxOverhead + plaintext.size(), u8{0u}, alloc);
-    mem_copy(out.data(), nonce, 24u);
-    MutArrayRef<u8> ct(out.data() + 24u, plaintext.size());
-    u8* tag = out.data() + 24u + plaintext.size();
+    mem_copy(out.data(), nonce.data(), 24u);
+    MutByteRef ct(out.data() + 24u, plaintext.size());
+    StaticArray<u8, 16u> tag{};
 
-    const bool ok = xchacha20_poly1305_encrypt(key, nonce, aad, plaintext, ct, tag);
-    secure_zero(nonce, sizeof(nonce));
-    if (!ok) {
-        secure_zero(out.data(), out.size());
-        return Optional<Array<u8>>{};
+    const Error err = xchacha20_poly1305_encrypt(key, nonce, aad, plaintext, ct, tag);
+    secure_zero(nonce.as_mut_ref());
+    if (!err.is_ok()) {
+        secure_zero(out.as_mut_ref());
+        return err;
     }
+    mem_copy(out.data() + 24u + plaintext.size(), tag.data(), 16u);
     return out;
 }
 
-Optional<Array<u8>> secret_box_open(const u8 key[32], ArrayRef<u8> sealed,
-                                    ArrayRef<u8> aad, Allocator* alloc) {
-    if (!key || sealed.size() < kSecretBoxOverhead) return Optional<Array<u8>>{};
+Result<Array<u8>> secret_box_open(const StaticArray<u8, kSecretBoxKeySize>& key,
+                                  ByteRef sealed,
+                                  ByteRef aad,
+                                  Allocator* alloc) {
+    if (sealed.size() < kSecretBoxOverhead) return Error{ErrorCode::InvalidData};
     const usize pt_len = sealed.size() - kSecretBoxOverhead;
-    const u8* nonce = sealed.data();
-    const ArrayRef<u8> ct(sealed.data() + 24u, pt_len);
-    const u8* tag = sealed.data() + 24u + pt_len;
+    StaticArray<u8, 24u> nonce{};
+    mem_copy(nonce.data(), sealed.data(), 24u);
+    const ByteRef ct(sealed.data() + 24u, pt_len);
+    StaticArray<u8, 16u> tag{};
+    mem_copy(tag.data(), sealed.data() + 24u + pt_len, 16u);
 
     Array<u8> pt(pt_len, u8{0u}, alloc);
-    if (!xchacha20_poly1305_decrypt(key, nonce, aad, ct, tag, pt.as_mut_ref())) {
-        secure_zero(pt.data(), pt.size());
-        return Optional<Array<u8>>{};
+    const Error err = xchacha20_poly1305_decrypt(key, nonce, aad, ct, tag, pt.as_mut_ref());
+    if (!err.is_ok()) {
+        secure_zero(pt.as_mut_ref());
+        return err;
     }
     return pt;
 }
 
-Optional<Array<u8>> sealed_box_seal(const u8 recipient_public[32], ArrayRef<u8> plaintext,
-                                    ArrayRef<u8> aad, Allocator* alloc) {
-    if (!recipient_public || plaintext.size() > Limits<usize>::kMax - kSealedBoxOverhead) {
-        return Optional<Array<u8>>{};
+Result<Array<u8>> sealed_box_seal(const StaticArray<u8, 32u>& recipient_public,
+                                  ByteRef plaintext,
+                                  ByteRef aad,
+                                  Allocator* alloc) {
+    if (plaintext.size() > Limits<usize>::kMax - kSealedBoxOverhead) {
+        return Error{ErrorCode::Overflow};
     }
-    auto ephem = generate_x25519_keypair();
-    if (!ephem.has_value()) return Optional<Array<u8>>{};
+    KEEL_TRY_ASSIGN(X25519KeyPair ephem, generate_x25519_keypair());
 
-    u8 shared[32];
-    if (!x25519(ephem->secret_key.data(), recipient_public, shared)) {
-        secure_zero(shared, sizeof(shared));
-        return Optional<Array<u8>>{};
+    StaticArray<u8, 32u> shared{};
+    const Error dh_err = x25519(ephem.secret_key, recipient_public, shared);
+    if (!dh_err.is_ok()) {
+        secure_zero(shared.as_mut_ref());
+        return dh_err;
     }
 
-    u8 sym_key[32];
-    u8 nonce[24];
-    const bool derived = derive_sealed_box_keys(ephem->public_key.data(), recipient_public,
-                                                shared, sym_key, nonce);
-    secure_zero(shared, sizeof(shared));
-    if (!derived) {
-        secure_zero(sym_key, sizeof(sym_key));
-        secure_zero(nonce, sizeof(nonce));
-        return Optional<Array<u8>>{};
+    StaticArray<u8, 32u> sym_key{};
+    StaticArray<u8, 24u> nonce{};
+    const Error kdf_err = derive_sealed_box_keys(ephem.public_key, recipient_public,
+                                                 shared, sym_key, nonce);
+    secure_zero(shared.as_mut_ref());
+    if (!kdf_err.is_ok()) {
+        secure_zero(sym_key.as_mut_ref());
+        secure_zero(nonce.as_mut_ref());
+        return kdf_err;
     }
 
     Array<u8> out(kSealedBoxOverhead + plaintext.size(), u8{0u}, alloc);
-    mem_copy(out.data(), ephem->public_key.data(), 32u);
-    MutArrayRef<u8> ct(out.data() + 32u, plaintext.size());
-    u8* tag = out.data() + 32u + plaintext.size();
+    mem_copy(out.data(), ephem.public_key.data(), 32u);
+    MutByteRef ct(out.data() + 32u, plaintext.size());
+    StaticArray<u8, 16u> tag{};
 
-    const bool ok = xchacha20_poly1305_encrypt(sym_key, nonce, aad, plaintext, ct, tag);
-    secure_zero(sym_key, sizeof(sym_key));
-    secure_zero(nonce, sizeof(nonce));
-    if (!ok) {
-        secure_zero(out.data(), out.size());
-        return Optional<Array<u8>>{};
+    const Error enc_err = xchacha20_poly1305_encrypt(sym_key, nonce, aad, plaintext, ct, tag);
+    secure_zero(sym_key.as_mut_ref());
+    secure_zero(nonce.as_mut_ref());
+    if (!enc_err.is_ok()) {
+        secure_zero(out.as_mut_ref());
+        return enc_err;
     }
+    mem_copy(out.data() + 32u + plaintext.size(), tag.data(), 16u);
     return out;
 }
 
-Optional<Array<u8>> sealed_box_open(const u8 recipient_secret[32], const u8 recipient_public[32],
-                                    ArrayRef<u8> sealed, ArrayRef<u8> aad, Allocator* alloc) {
-    if (!recipient_secret || !recipient_public || sealed.size() < kSealedBoxOverhead) {
-        return Optional<Array<u8>>{};
+Result<Array<u8>> sealed_box_open(const StaticArray<u8, 32u>& recipient_secret,
+                                  const StaticArray<u8, 32u>& recipient_public,
+                                  ByteRef sealed,
+                                  ByteRef aad,
+                                  Allocator* alloc) {
+    if (sealed.size() < kSealedBoxOverhead) {
+        return Error{ErrorCode::InvalidData};
     }
-    const u8* ephem_pub = sealed.data();
+    StaticArray<u8, 32u> ephem_pub{};
+    mem_copy(ephem_pub.data(), sealed.data(), 32u);
     const usize pt_len = sealed.size() - kSealedBoxOverhead;
-    const ArrayRef<u8> ct(sealed.data() + 32u, pt_len);
-    const u8* tag = sealed.data() + 32u + pt_len;
+    const ByteRef ct(sealed.data() + 32u, pt_len);
+    StaticArray<u8, 16u> tag{};
+    mem_copy(tag.data(), sealed.data() + 32u + pt_len, 16u);
 
-    u8 shared[32];
-    if (!x25519(recipient_secret, ephem_pub, shared)) {
-        secure_zero(shared, sizeof(shared));
-        return Optional<Array<u8>>{};
+    StaticArray<u8, 32u> shared{};
+    const Error dh_err = x25519(recipient_secret, ephem_pub, shared);
+    if (!dh_err.is_ok()) {
+        secure_zero(shared.as_mut_ref());
+        return dh_err;
     }
 
-    u8 sym_key[32];
-    u8 nonce[24];
-    const bool derived = derive_sealed_box_keys(ephem_pub, recipient_public, shared, sym_key, nonce);
-    secure_zero(shared, sizeof(shared));
-    if (!derived) {
-        secure_zero(sym_key, sizeof(sym_key));
-        secure_zero(nonce, sizeof(nonce));
-        return Optional<Array<u8>>{};
+    StaticArray<u8, 32u> sym_key{};
+    StaticArray<u8, 24u> nonce{};
+    const Error kdf_err = derive_sealed_box_keys(ephem_pub, recipient_public, shared, sym_key, nonce);
+    secure_zero(shared.as_mut_ref());
+    if (!kdf_err.is_ok()) {
+        secure_zero(sym_key.as_mut_ref());
+        secure_zero(nonce.as_mut_ref());
+        return kdf_err;
     }
 
     Array<u8> pt(pt_len, u8{0u}, alloc);
-    const bool ok = xchacha20_poly1305_decrypt(sym_key, nonce, aad, ct, tag, pt.as_mut_ref());
-    secure_zero(sym_key, sizeof(sym_key));
-    secure_zero(nonce, sizeof(nonce));
-    if (!ok) {
-        secure_zero(pt.data(), pt.size());
-        return Optional<Array<u8>>{};
+    const Error dec_err = xchacha20_poly1305_decrypt(sym_key, nonce, aad, ct, tag, pt.as_mut_ref());
+    secure_zero(sym_key.as_mut_ref());
+    secure_zero(nonce.as_mut_ref());
+    if (!dec_err.is_ok()) {
+        secure_zero(pt.as_mut_ref());
+        return dec_err;
     }
     return pt;
 }

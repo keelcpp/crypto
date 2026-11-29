@@ -261,46 +261,53 @@ void gcm_compute_j0(const u8 h[16], ArrayRef<u8> nonce, u8 j0[16]) noexcept {
 }
 
 void gctr_xor(const Aes& aes, const u8 icb[16], const u8* in, u8* out, usize len) noexcept {
-    u8 cb[16];
-    mem_copy(cb, icb, 16u);
-    u8 ks[16];
+    StaticArray<u8, 16u> cb{};
+    mem_copy(cb.data(), icb, 16u);
+    StaticArray<u8, 16u> ks{};
     usize off = 0u;
     while (off < len) {
         aes.encrypt_block(cb, ks);
-        inc_be32(cb);
+        inc_be32(cb.data());
         const usize n = (len - off < 16u) ? (len - off) : 16u;
         for (usize i = 0u; i < n; ++i) out[off + i] = as<u8>(in[off + i] ^ ks[i]);
         off += n;
     }
-    secure_zero(cb, sizeof(cb));
-    secure_zero(ks, sizeof(ks));
+    secure_zero(cb.as_mut_ref());
+    secure_zero(ks.as_mut_ref());
 }
 
 } // namespace
 
 Aes::~Aes() noexcept {
-    secure_zero(m_rk, sizeof(m_rk));
+    detail::secure_zero_raw(m_rk, sizeof(m_rk));
     m_rounds = 0u;
 }
 
 Aes::Aes(Aes&& other) noexcept : m_rounds(other.m_rounds) {
     mem_copy(m_rk, other.m_rk, sizeof(m_rk));
-    secure_zero(other.m_rk, sizeof(other.m_rk));
+    detail::secure_zero_raw(other.m_rk, sizeof(other.m_rk));
     other.m_rounds = 0u;
 }
 
 Aes& Aes::operator=(Aes&& other) noexcept {
     if (this != &other) {
+        detail::secure_zero_raw(m_rk, sizeof(m_rk));
         mem_copy(m_rk, other.m_rk, sizeof(m_rk));
         m_rounds = other.m_rounds;
-        secure_zero(other.m_rk, sizeof(other.m_rk));
+        detail::secure_zero_raw(other.m_rk, sizeof(other.m_rk));
         other.m_rounds = 0u;
     }
     return *this;
 }
 
-bool Aes::init(ArrayRef<u8> key) noexcept {
-    secure_zero(m_rk, sizeof(m_rk));
+Result<Aes> Aes::create(ByteRef key) noexcept {
+    Aes aes;
+    KEEL_TRY(aes.init(key));
+    return aes;
+}
+
+Error Aes::init(ByteRef key) noexcept {
+    detail::secure_zero_raw(m_rk, sizeof(m_rk));
     m_rounds = 0u;
 
     usize nk = 0u;
@@ -315,7 +322,7 @@ bool Aes::init(ArrayRef<u8> key) noexcept {
         nk = 8u;
         nr = 14u;
     } else {
-        return false;
+        return Error{ErrorCode::InvalidArgument};
     }
 
     static constexpr u8 kRcon[11] = {
@@ -335,10 +342,10 @@ bool Aes::init(ArrayRef<u8> key) noexcept {
         m_rk[i] = m_rk[i - nk] ^ temp;
     }
     m_rounds = nr;
-    return true;
+    return Error::ok();
 }
 
-void Aes::encrypt_block(const u8 in[16], u8 out[16]) const noexcept {
+void Aes::encrypt_block_raw(const u8 in[16], u8 out[16]) const noexcept {
     if (m_rounds == 0u) {
         mem_zero(out, 16u);
         return;
@@ -358,10 +365,10 @@ void Aes::encrypt_block(const u8 in[16], u8 out[16]) const noexcept {
     add_round_key(state, m_rk + 4u * m_rounds);
 
     mem_copy(out, state, 16u);
-    secure_zero(state, sizeof(state));
+    detail::secure_zero_raw(state, sizeof(state));
 }
 
-void Aes::decrypt_block(const u8 in[16], u8 out[16]) const noexcept {
+void Aes::decrypt_block_raw(const u8 in[16], u8 out[16]) const noexcept {
     if (m_rounds == 0u) {
         mem_zero(out, 16u);
         return;
@@ -381,115 +388,141 @@ void Aes::decrypt_block(const u8 in[16], u8 out[16]) const noexcept {
     add_round_key(state, m_rk);
 
     mem_copy(out, state, 16u);
-    secure_zero(state, sizeof(state));
+    detail::secure_zero_raw(state, sizeof(state));
 }
 
-bool aes_ctr_xor(ArrayRef<u8> key, const u8 iv[16], ArrayRef<u8> in,
-                 MutArrayRef<u8> out) noexcept {
-    if (in.size() != out.size()) return false;
+void Aes::encrypt_block(const StaticArray<u8, kAesBlockSize>& in,
+                        StaticArray<u8, kAesBlockSize>& out) const noexcept {
+    encrypt_block_raw(in.data(), out.data());
+}
+
+StaticArray<u8, kAesBlockSize> Aes::encrypt_block(
+    const StaticArray<u8, kAesBlockSize>& in) const noexcept {
+    StaticArray<u8, kAesBlockSize> out{};
+    encrypt_block_raw(in.data(), out.data());
+    return out;
+}
+
+void Aes::decrypt_block(const StaticArray<u8, kAesBlockSize>& in,
+                        StaticArray<u8, kAesBlockSize>& out) const noexcept {
+    decrypt_block_raw(in.data(), out.data());
+}
+
+StaticArray<u8, kAesBlockSize> Aes::decrypt_block(
+    const StaticArray<u8, kAesBlockSize>& in) const noexcept {
+    StaticArray<u8, kAesBlockSize> out{};
+    decrypt_block_raw(in.data(), out.data());
+    return out;
+}
+
+Error aes_ctr_xor(ByteRef key, const StaticArray<u8, kAesBlockSize>& iv,
+                  ByteRef in, MutByteRef out) noexcept {
+    if (in.size() != out.size()) return Error{ErrorCode::InvalidArgument};
     Aes aes;
-    if (!aes.init(key)) return false;
+    KEEL_TRY(aes.init(key));
 
     u8 ctr[16];
-    mem_copy(ctr, iv, 16u);
+    mem_copy(ctr, iv.data(), 16u);
     u8 ks[16];
     usize off = 0u;
     while (off < in.size()) {
-        aes.encrypt_block(ctr, ks);
+        aes.encrypt_block_raw(ctr, ks);
         inc_be128(ctr);
         const usize n = (in.size() - off < 16u) ? (in.size() - off) : 16u;
         for (usize i = 0u; i < n; ++i) out[off + i] = as<u8>(in[off + i] ^ ks[i]);
         off += n;
     }
-    secure_zero(ctr, sizeof(ctr));
-    secure_zero(ks, sizeof(ks));
-    return true;
+    detail::secure_zero_raw(ctr, sizeof(ctr));
+    detail::secure_zero_raw(ks, sizeof(ks));
+    return Error::ok();
 }
 
-bool aes_cbc_encrypt_blocks(ArrayRef<u8> key, const u8 iv[16], ArrayRef<u8> in,
-                            MutArrayRef<u8> out) noexcept {
-    if ((in.size() % 16u) != 0u || in.size() != out.size()) return false;
+Error aes_cbc_encrypt_blocks(ByteRef key, const StaticArray<u8, kAesBlockSize>& iv,
+                             ByteRef in, MutByteRef out) noexcept {
+    if ((in.size() % 16u) != 0u || in.size() != out.size()) return Error{ErrorCode::InvalidArgument};
     Aes aes;
-    if (!aes.init(key)) return false;
+    KEEL_TRY(aes.init(key));
 
     u8 prev[16];
-    mem_copy(prev, iv, 16u);
+    mem_copy(prev, iv.data(), 16u);
     u8 blk[16];
     for (usize off = 0u; off < in.size(); off += 16u) {
         for (usize i = 0u; i < 16u; ++i) blk[i] = as<u8>(in[off + i] ^ prev[i]);
-        aes.encrypt_block(blk, out.data() + off);
+        aes.encrypt_block_raw(blk, out.data() + off);
         mem_copy(prev, out.data() + off, 16u);
     }
-    secure_zero(prev, sizeof(prev));
-    secure_zero(blk, sizeof(blk));
-    return true;
+    detail::secure_zero_raw(prev, sizeof(prev));
+    detail::secure_zero_raw(blk, sizeof(blk));
+    return Error::ok();
 }
 
-bool aes_cbc_decrypt_blocks(ArrayRef<u8> key, const u8 iv[16], ArrayRef<u8> in,
-                            MutArrayRef<u8> out) noexcept {
-    if ((in.size() % 16u) != 0u || in.size() != out.size()) return false;
+Error aes_cbc_decrypt_blocks(ByteRef key, const StaticArray<u8, kAesBlockSize>& iv,
+                             ByteRef in, MutByteRef out) noexcept {
+    if ((in.size() % 16u) != 0u || in.size() != out.size()) return Error{ErrorCode::InvalidArgument};
     Aes aes;
-    if (!aes.init(key)) return false;
+    KEEL_TRY(aes.init(key));
 
     u8 prev[16];
-    mem_copy(prev, iv, 16u);
+    mem_copy(prev, iv.data(), 16u);
     u8 cur[16];
     u8 dec[16];
     for (usize off = 0u; off < in.size(); off += 16u) {
         mem_copy(cur, in.data() + off, 16u);
-        aes.decrypt_block(cur, dec);
+        aes.decrypt_block_raw(cur, dec);
         for (usize i = 0u; i < 16u; ++i) out[off + i] = as<u8>(dec[i] ^ prev[i]);
         mem_copy(prev, cur, 16u);
     }
-    secure_zero(prev, sizeof(prev));
-    secure_zero(cur, sizeof(cur));
-    secure_zero(dec, sizeof(dec));
-    return true;
+    detail::secure_zero_raw(prev, sizeof(prev));
+    detail::secure_zero_raw(cur, sizeof(cur));
+    detail::secure_zero_raw(dec, sizeof(dec));
+    return Error::ok();
 }
 
-Optional<Array<u8>> aes_cbc_encrypt(ArrayRef<u8> key, const u8 iv[16], ArrayRef<u8> plaintext,
-                                    Allocator* alloc) {
+Result<Array<u8>> aes_cbc_encrypt(ByteRef key, const StaticArray<u8, kAesBlockSize>& iv,
+                                  ByteRef plaintext, Allocator* alloc) {
     Aes aes;
-    if (!aes.init(key)) return Optional<Array<u8>>{};
+    KEEL_TRY(aes.init(key));
 
     const usize pad_len = 16u - (plaintext.size() % 16u);
     const usize total = plaintext.size() + pad_len;
     Array<u8> out(total, u8{0u}, alloc);
 
     u8 prev[16];
-    mem_copy(prev, iv, 16u);
+    mem_copy(prev, iv.data(), 16u);
     u8 blk[16];
     usize off = 0u;
     while (off + 16u <= plaintext.size()) {
         for (usize i = 0u; i < 16u; ++i) blk[i] = as<u8>(plaintext[off + i] ^ prev[i]);
-        aes.encrypt_block(blk, out.data() + off);
+        aes.encrypt_block_raw(blk, out.data() + off);
         mem_copy(prev, out.data() + off, 16u);
         off += 16u;
     }
     const usize rem = plaintext.size() - off;
     for (usize i = 0u; i < rem; ++i) blk[i] = as<u8>(plaintext[off + i] ^ prev[i]);
     for (usize i = rem; i < 16u; ++i) blk[i] = as<u8>(as<u8>(pad_len) ^ prev[i]);
-    aes.encrypt_block(blk, out.data() + off);
+    aes.encrypt_block_raw(blk, out.data() + off);
 
-    secure_zero(prev, sizeof(prev));
-    secure_zero(blk, sizeof(blk));
+    detail::secure_zero_raw(prev, sizeof(prev));
+    detail::secure_zero_raw(blk, sizeof(blk));
     return out;
 }
 
-Optional<Array<u8>> aes_cbc_decrypt(ArrayRef<u8> key, const u8 iv[16], ArrayRef<u8> ciphertext,
-                                    Allocator* alloc) {
-    if (ciphertext.empty() || (ciphertext.size() % 16u) != 0u) return Optional<Array<u8>>{};
+Result<Array<u8>> aes_cbc_decrypt(ByteRef key, const StaticArray<u8, kAesBlockSize>& iv,
+                                  ByteRef ciphertext, Allocator* alloc) {
+    if (ciphertext.empty() || (ciphertext.size() % 16u) != 0u) {
+        return Error{ErrorCode::InvalidArgument};
+    }
     Array<u8> out(ciphertext.size(), u8{0u}, alloc);
-    if (!aes_cbc_decrypt_blocks(key, iv, ciphertext, out.as_mut_ref())) {
-        secure_zero(out.data(), out.size());
-        return Optional<Array<u8>>{};
+    const Error err = aes_cbc_decrypt_blocks(key, iv, ciphertext, out.as_mut_ref());
+    if (!err.is_ok()) {
+        secure_zero(out.as_mut_ref());
+        return err;
     }
 
     // Constant-time PKCS#7 padding check over the final 16-byte block.
     const u8* last = out.data() + (out.size() - 16u);
     const u32 pad = as<u32>(last[15]);
     u32 bad = 0u;
-    // pad must be in [1, 16]: check (pad - 1) >= 16 via unsigned wrap.
     bad |= ((pad - 1u) >> 4u);
     for (u32 i = 0u; i < 16u; ++i) {
         const u32 in_pad = (i >= (16u - pad)) ? 1u : 0u;
@@ -497,22 +530,24 @@ Optional<Array<u8>> aes_cbc_decrypt(ArrayRef<u8> key, const u8 iv[16], ArrayRef<
         bad |= (as<u32>(last[i]) ^ pad) & mask;
     }
     if (bad != 0u) {
-        secure_zero(out.data(), out.size());
-        return Optional<Array<u8>>{};
+        secure_zero(out.as_mut_ref());
+        return Error{ErrorCode::VerificationFailed};
     }
     out.resize(out.size() - as<usize>(pad));
     return out;
 }
 
-bool aes_gcm_encrypt(ArrayRef<u8> key, ArrayRef<u8> nonce, ArrayRef<u8> aad,
-                     ArrayRef<u8> plaintext, MutArrayRef<u8> ciphertext,
-                     u8 tag_out[16]) noexcept {
-    if (nonce.empty() || plaintext.size() != ciphertext.size()) return false;
+Error aes_gcm_encrypt(ByteRef key, ByteRef nonce, ByteRef aad,
+                      ByteRef plaintext, MutByteRef ciphertext,
+                      StaticArray<u8, kAesGcmTagSize>& tag_out) noexcept {
+    if (nonce.empty() || plaintext.size() != ciphertext.size()) {
+        return Error{ErrorCode::InvalidArgument};
+    }
     Aes aes;
-    if (!aes.init(key)) return false;
+    KEEL_TRY(aes.init(key));
 
     u8 h[16] = {};
-    aes.encrypt_block(h, h);
+    aes.encrypt_block_raw(h, h);
 
     u8 j0[16];
     gcm_compute_j0(h, nonce, j0);
@@ -531,32 +566,32 @@ bool aes_gcm_encrypt(ArrayRef<u8> key, ArrayRef<u8> nonce, ArrayRef<u8> aad,
     ghash_update(h, s, lens, 16u);
 
     u8 ej0[16];
-    aes.encrypt_block(j0, ej0);
+    aes.encrypt_block_raw(j0, ej0);
     for (usize i = 0u; i < 16u; ++i) tag_out[i] = as<u8>(s[i] ^ ej0[i]);
 
-    secure_zero(h, sizeof(h));
-    secure_zero(j0, sizeof(j0));
-    secure_zero(icb, sizeof(icb));
-    secure_zero(s, sizeof(s));
-    secure_zero(ej0, sizeof(ej0));
-    return true;
+    detail::secure_zero_raw(h, sizeof(h));
+    detail::secure_zero_raw(j0, sizeof(j0));
+    detail::secure_zero_raw(icb, sizeof(icb));
+    detail::secure_zero_raw(s, sizeof(s));
+    detail::secure_zero_raw(ej0, sizeof(ej0));
+    return Error::ok();
 }
 
-bool aes_gcm_decrypt(ArrayRef<u8> key, ArrayRef<u8> nonce, ArrayRef<u8> aad,
-                     ArrayRef<u8> ciphertext, const u8 tag[16],
-                     MutArrayRef<u8> plaintext) noexcept {
-    if (nonce.empty() || ciphertext.size() != plaintext.size()) return false;
+Error aes_gcm_decrypt(ByteRef key, ByteRef nonce, ByteRef aad,
+                      ByteRef ciphertext, const StaticArray<u8, kAesGcmTagSize>& tag,
+                      MutByteRef plaintext) noexcept {
+    if (nonce.empty() || ciphertext.size() != plaintext.size()) {
+        return Error{ErrorCode::InvalidArgument};
+    }
     Aes aes;
-    if (!aes.init(key)) return false;
+    KEEL_TRY(aes.init(key));
 
     u8 h[16] = {};
-    aes.encrypt_block(h, h);
+    aes.encrypt_block_raw(h, h);
 
     u8 j0[16];
     gcm_compute_j0(h, nonce, j0);
 
-    // Compute GHASH over AAD and ciphertext BEFORE decrypting so we can authenticate
-    // even when `ciphertext` and `plaintext` alias in memory.
     u8 s[16] = {};
     ghash_update(h, s, aad.data(), aad.size());
     ghash_update(h, s, ciphertext.data(), ciphertext.size());
@@ -566,27 +601,27 @@ bool aes_gcm_decrypt(ArrayRef<u8> key, ArrayRef<u8> nonce, ArrayRef<u8> aad,
     ghash_update(h, s, lens, 16u);
 
     u8 ej0[16];
-    aes.encrypt_block(j0, ej0);
+    aes.encrypt_block_raw(j0, ej0);
     u8 expected_tag[16];
     for (usize i = 0u; i < 16u; ++i) expected_tag[i] = as<u8>(s[i] ^ ej0[i]);
 
-    const bool ok = ct_equal(expected_tag, tag, 16u);
+    const bool ok = ct_equal(ByteRef(expected_tag, 16u), tag.as_ref());
     if (ok) {
         u8 icb[16];
         mem_copy(icb, j0, 16u);
         inc_be32(icb);
         gctr_xor(aes, icb, ciphertext.data(), plaintext.data(), ciphertext.size());
-        secure_zero(icb, sizeof(icb));
+        detail::secure_zero_raw(icb, sizeof(icb));
     } else if (!plaintext.empty()) {
-        secure_zero(plaintext.data(), plaintext.size());
+        secure_zero(plaintext);
     }
 
-    secure_zero(h, sizeof(h));
-    secure_zero(j0, sizeof(j0));
-    secure_zero(s, sizeof(s));
-    secure_zero(ej0, sizeof(ej0));
-    secure_zero(expected_tag, sizeof(expected_tag));
-    return ok;
+    detail::secure_zero_raw(h, sizeof(h));
+    detail::secure_zero_raw(j0, sizeof(j0));
+    detail::secure_zero_raw(s, sizeof(s));
+    detail::secure_zero_raw(ej0, sizeof(ej0));
+    detail::secure_zero_raw(expected_tag, sizeof(expected_tag));
+    return ok ? Error::ok() : Error{ErrorCode::VerificationFailed};
 }
 
 } // namespace keel::crypto

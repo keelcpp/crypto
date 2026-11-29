@@ -111,8 +111,8 @@ void b3_compress(const u32 cv[8], const u32 block_words[16], u64 counter,
         out[i] = s[i] ^ s[i + 8u];
         out[i + 8u] = s[i + 8u] ^ cv[i];
     }
-    secure_zero(s, sizeof(s));
-    secure_zero(m, sizeof(m));
+    detail::secure_zero_raw(s, sizeof(s));
+    detail::secure_zero_raw(m, sizeof(m));
 }
 
 struct B3Output {
@@ -126,27 +126,27 @@ struct B3Output {
         u32 full[16];
         b3_compress(input_cv, block_words, counter, block_len, flags, full);
         for (usize i = 0u; i < 8u; ++i) out_cv[i] = full[i];
-        secure_zero(full, sizeof(full));
+        detail::secure_zero_raw(full, sizeof(full));
     }
 
-    void root_output_bytes(u8* out, usize out_len, u64 seek) const noexcept {
+    void root_output_bytes(MutByteRef out, u64 seek) const noexcept {
         u64 block_idx = seek / 64u;
         usize offset_in_block = as<usize>(seek % 64u);
         usize written = 0u;
         u32 words[16];
         u8 block_bytes[64];
-        while (written < out_len) {
+        while (written < out.size()) {
             b3_compress(input_cv, block_words, block_idx, block_len, as<u8>(flags | kB3Root), words);
             for (usize i = 0u; i < 16u; ++i) store_le32(block_bytes + i * 4u, words[i]);
             const usize avail = 64u - offset_in_block;
-            const usize take = (out_len - written < avail) ? (out_len - written) : avail;
-            mem_copy(out + written, block_bytes + offset_in_block, take);
+            const usize take = (out.size() - written < avail) ? (out.size() - written) : avail;
+            mem_copy(out.data() + written, block_bytes + offset_in_block, take);
             written += take;
             offset_in_block = 0u;
             ++block_idx;
         }
-        secure_zero(words, sizeof(words));
-        secure_zero(block_bytes, sizeof(block_bytes));
+        detail::secure_zero_raw(words, sizeof(words));
+        detail::secure_zero_raw(block_bytes, sizeof(block_bytes));
     }
 };
 
@@ -169,25 +169,63 @@ B3Output b3_parent_output(const u32 left_cv[8], const u32 right_cv[8],
 // ---------------------------------------------------------------------------
 // BLAKE2b
 // ---------------------------------------------------------------------------
-Blake2b::Blake2b(usize out_len, ArrayRef<u8> key) noexcept {
-    (void)init(out_len, key);
+Blake2b::Blake2b() noexcept {
+    (void)init(64u);
 }
 
 Blake2b::~Blake2b() noexcept {
-    secure_zero(m_h, sizeof(m_h));
-    secure_zero(m_t, sizeof(m_t));
-    secure_zero(m_buf, sizeof(m_buf));
+    detail::secure_zero_raw(m_h, sizeof(m_h));
+    detail::secure_zero_raw(m_t, sizeof(m_t));
+    detail::secure_zero_raw(m_buf, sizeof(m_buf));
     m_buf_len = 0u;
+    m_out_len = 0u;
 }
 
-bool Blake2b::init(usize out_len, ArrayRef<u8> key) noexcept {
+Blake2b::Blake2b(Blake2b&& other) noexcept
+    : m_buf_len(other.m_buf_len), m_out_len(other.m_out_len) {
+    mem_copy(m_h, other.m_h, sizeof(m_h));
+    mem_copy(m_t, other.m_t, sizeof(m_t));
+    mem_copy(m_buf, other.m_buf, sizeof(m_buf));
+    detail::secure_zero_raw(other.m_h, sizeof(other.m_h));
+    detail::secure_zero_raw(other.m_t, sizeof(other.m_t));
+    detail::secure_zero_raw(other.m_buf, sizeof(other.m_buf));
+    other.m_buf_len = 0u;
+    other.m_out_len = 0u;
+}
+
+Blake2b& Blake2b::operator=(Blake2b&& other) noexcept {
+    if (this != &other) {
+        detail::secure_zero_raw(m_h, sizeof(m_h));
+        detail::secure_zero_raw(m_t, sizeof(m_t));
+        detail::secure_zero_raw(m_buf, sizeof(m_buf));
+        mem_copy(m_h, other.m_h, sizeof(m_h));
+        mem_copy(m_t, other.m_t, sizeof(m_t));
+        mem_copy(m_buf, other.m_buf, sizeof(m_buf));
+        m_buf_len = other.m_buf_len;
+        m_out_len = other.m_out_len;
+        detail::secure_zero_raw(other.m_h, sizeof(other.m_h));
+        detail::secure_zero_raw(other.m_t, sizeof(other.m_t));
+        detail::secure_zero_raw(other.m_buf, sizeof(other.m_buf));
+        other.m_buf_len = 0u;
+        other.m_out_len = 0u;
+    }
+    return *this;
+}
+
+Result<Blake2b> Blake2b::create(usize out_len, ByteRef key) noexcept {
+    Blake2b ctx;
+    KEEL_TRY(ctx.init(out_len, key));
+    return ctx;
+}
+
+Error Blake2b::init(usize out_len, ByteRef key) noexcept {
     if (out_len == 0u || out_len > kMaxDigestSize || key.size() > kMaxKeySize) {
-        secure_zero(m_h, sizeof(m_h));
-        secure_zero(m_t, sizeof(m_t));
-        secure_zero(m_buf, sizeof(m_buf));
+        detail::secure_zero_raw(m_h, sizeof(m_h));
+        detail::secure_zero_raw(m_t, sizeof(m_t));
+        detail::secure_zero_raw(m_buf, sizeof(m_buf));
         m_buf_len = 0u;
         m_out_len = 0u;
-        return false;
+        return Error{ErrorCode::InvalidArgument};
     }
     for (usize i = 0u; i < 8u; ++i) m_h[i] = kBlake2bIv[i];
     m_h[0] ^= 0x01010000ull ^ (as<u64>(key.size()) << 8u) ^ as<u64>(out_len);
@@ -200,7 +238,7 @@ bool Blake2b::init(usize out_len, ArrayRef<u8> key) noexcept {
         mem_copy(m_buf, key.data(), key.size());
         m_buf_len = kBlockSize;
     }
-    return true;
+    return Error::ok();
 }
 
 void Blake2b::compress(const u8 block[128], bool is_last) noexcept {
@@ -239,13 +277,13 @@ void Blake2b::compress(const u8 block[128], bool is_last) noexcept {
         g(3u, 4u, 9u,  14u, m[s[14]], m[s[15]]);
     }
     for (usize i = 0u; i < 8u; ++i) m_h[i] ^= v[i] ^ v[i + 8u];
-    secure_zero(v, sizeof(v));
-    secure_zero(m, sizeof(m));
+    detail::secure_zero_raw(v, sizeof(v));
+    detail::secure_zero_raw(m, sizeof(m));
 }
 
-void Blake2b::update(const u8* data, usize len) noexcept {
-    if (m_out_len == 0u || len == 0u || !data) return;
-    for (usize i = 0u; i < len; ++i) {
+void Blake2b::update(ByteRef data) noexcept {
+    if (m_out_len == 0u || data.empty()) return;
+    for (usize i = 0u; i < data.size(); ++i) {
         if (m_buf_len == kBlockSize) {
             m_t[0] += as<u64>(kBlockSize);
             if (m_t[0] < as<u64>(kBlockSize)) ++m_t[1];
@@ -256,8 +294,8 @@ void Blake2b::update(const u8* data, usize len) noexcept {
     }
 }
 
-void Blake2b::finalize(u8* out) noexcept {
-    if (m_out_len == 0u || !out) return;
+Error Blake2b::finalize_into(MutByteRef out) noexcept {
+    if (m_out_len == 0u || out.size() < m_out_len) return Error{ErrorCode::InvalidArgument};
     m_t[0] += as<u64>(m_buf_len);
     if (m_t[0] < as<u64>(m_buf_len)) ++m_t[1];
     while (m_buf_len < kBlockSize) m_buf[m_buf_len++] = 0u;
@@ -265,21 +303,21 @@ void Blake2b::finalize(u8* out) noexcept {
 
     u8 full[64];
     for (usize i = 0u; i < 8u; ++i) store_le64(full + i * 8u, m_h[i]);
-    mem_copy(out, full, m_out_len);
-    secure_zero(full, sizeof(full));
+    mem_copy(out.data(), full, m_out_len);
+    detail::secure_zero_raw(full, sizeof(full));
     (void)init(m_out_len);
+    return Error::ok();
 }
 
-Array<u8> Blake2b::finalize(Allocator* alloc) {
-    if (m_out_len == 0u) return Array<u8>(alloc);
+Result<Array<u8>> Blake2b::finalize(Allocator* alloc) {
+    if (m_out_len == 0u) return Error{ErrorCode::InvalidArgument};
     Array<u8> out(m_out_len, u8{0u}, alloc);
-    finalize(out.data());
+    KEEL_TRY(finalize_into(out.as_mut_ref()));
     return out;
 }
 
-Array<u8> Blake2b::hash(ArrayRef<u8> data, usize out_len, ArrayRef<u8> key, Allocator* alloc) {
-    Blake2b ctx;
-    if (!ctx.init(out_len, key)) return Array<u8>(alloc);
+Result<Array<u8>> Blake2b::hash(ByteRef data, usize out_len, ByteRef key, Allocator* alloc) {
+    KEEL_TRY_ASSIGN(Blake2b ctx, Blake2b::create(out_len, key));
     ctx.update(data);
     return ctx.finalize(alloc);
 }
@@ -287,25 +325,63 @@ Array<u8> Blake2b::hash(ArrayRef<u8> data, usize out_len, ArrayRef<u8> key, Allo
 // ---------------------------------------------------------------------------
 // BLAKE2s
 // ---------------------------------------------------------------------------
-Blake2s::Blake2s(usize out_len, ArrayRef<u8> key) noexcept {
-    (void)init(out_len, key);
+Blake2s::Blake2s() noexcept {
+    (void)init(32u);
 }
 
 Blake2s::~Blake2s() noexcept {
-    secure_zero(m_h, sizeof(m_h));
-    secure_zero(m_t, sizeof(m_t));
-    secure_zero(m_buf, sizeof(m_buf));
+    detail::secure_zero_raw(m_h, sizeof(m_h));
+    detail::secure_zero_raw(m_t, sizeof(m_t));
+    detail::secure_zero_raw(m_buf, sizeof(m_buf));
     m_buf_len = 0u;
+    m_out_len = 0u;
 }
 
-bool Blake2s::init(usize out_len, ArrayRef<u8> key) noexcept {
+Blake2s::Blake2s(Blake2s&& other) noexcept
+    : m_buf_len(other.m_buf_len), m_out_len(other.m_out_len) {
+    mem_copy(m_h, other.m_h, sizeof(m_h));
+    mem_copy(m_t, other.m_t, sizeof(m_t));
+    mem_copy(m_buf, other.m_buf, sizeof(m_buf));
+    detail::secure_zero_raw(other.m_h, sizeof(other.m_h));
+    detail::secure_zero_raw(other.m_t, sizeof(other.m_t));
+    detail::secure_zero_raw(other.m_buf, sizeof(other.m_buf));
+    other.m_buf_len = 0u;
+    other.m_out_len = 0u;
+}
+
+Blake2s& Blake2s::operator=(Blake2s&& other) noexcept {
+    if (this != &other) {
+        detail::secure_zero_raw(m_h, sizeof(m_h));
+        detail::secure_zero_raw(m_t, sizeof(m_t));
+        detail::secure_zero_raw(m_buf, sizeof(m_buf));
+        mem_copy(m_h, other.m_h, sizeof(m_h));
+        mem_copy(m_t, other.m_t, sizeof(m_t));
+        mem_copy(m_buf, other.m_buf, sizeof(m_buf));
+        m_buf_len = other.m_buf_len;
+        m_out_len = other.m_out_len;
+        detail::secure_zero_raw(other.m_h, sizeof(other.m_h));
+        detail::secure_zero_raw(other.m_t, sizeof(other.m_t));
+        detail::secure_zero_raw(other.m_buf, sizeof(other.m_buf));
+        other.m_buf_len = 0u;
+        other.m_out_len = 0u;
+    }
+    return *this;
+}
+
+Result<Blake2s> Blake2s::create(usize out_len, ByteRef key) noexcept {
+    Blake2s ctx;
+    KEEL_TRY(ctx.init(out_len, key));
+    return ctx;
+}
+
+Error Blake2s::init(usize out_len, ByteRef key) noexcept {
     if (out_len == 0u || out_len > kMaxDigestSize || key.size() > kMaxKeySize) {
-        secure_zero(m_h, sizeof(m_h));
-        secure_zero(m_t, sizeof(m_t));
-        secure_zero(m_buf, sizeof(m_buf));
+        detail::secure_zero_raw(m_h, sizeof(m_h));
+        detail::secure_zero_raw(m_t, sizeof(m_t));
+        detail::secure_zero_raw(m_buf, sizeof(m_buf));
         m_buf_len = 0u;
         m_out_len = 0u;
-        return false;
+        return Error{ErrorCode::InvalidArgument};
     }
     for (usize i = 0u; i < 8u; ++i) m_h[i] = kBlake2sIv[i];
     m_h[0] ^= 0x01010000u ^ (as<u32>(key.size()) << 8u) ^ as<u32>(out_len);
@@ -318,7 +394,7 @@ bool Blake2s::init(usize out_len, ArrayRef<u8> key) noexcept {
         mem_copy(m_buf, key.data(), key.size());
         m_buf_len = kBlockSize;
     }
-    return true;
+    return Error::ok();
 }
 
 void Blake2s::compress(const u8 block[64], bool is_last) noexcept {
@@ -357,13 +433,13 @@ void Blake2s::compress(const u8 block[64], bool is_last) noexcept {
         g(3u, 4u, 9u,  14u, m[s[14]], m[s[15]]);
     }
     for (usize i = 0u; i < 8u; ++i) m_h[i] ^= v[i] ^ v[i + 8u];
-    secure_zero(v, sizeof(v));
-    secure_zero(m, sizeof(m));
+    detail::secure_zero_raw(v, sizeof(v));
+    detail::secure_zero_raw(m, sizeof(m));
 }
 
-void Blake2s::update(const u8* data, usize len) noexcept {
-    if (m_out_len == 0u || len == 0u || !data) return;
-    for (usize i = 0u; i < len; ++i) {
+void Blake2s::update(ByteRef data) noexcept {
+    if (m_out_len == 0u || data.empty()) return;
+    for (usize i = 0u; i < data.size(); ++i) {
         if (m_buf_len == kBlockSize) {
             m_t[0] += as<u32>(kBlockSize);
             if (m_t[0] < as<u32>(kBlockSize)) ++m_t[1];
@@ -374,8 +450,8 @@ void Blake2s::update(const u8* data, usize len) noexcept {
     }
 }
 
-void Blake2s::finalize(u8* out) noexcept {
-    if (m_out_len == 0u || !out) return;
+Error Blake2s::finalize_into(MutByteRef out) noexcept {
+    if (m_out_len == 0u || out.size() < m_out_len) return Error{ErrorCode::InvalidArgument};
     m_t[0] += as<u32>(m_buf_len);
     if (m_t[0] < as<u32>(m_buf_len)) ++m_t[1];
     while (m_buf_len < kBlockSize) m_buf[m_buf_len++] = 0u;
@@ -383,21 +459,21 @@ void Blake2s::finalize(u8* out) noexcept {
 
     u8 full[32];
     for (usize i = 0u; i < 8u; ++i) store_le32(full + i * 4u, m_h[i]);
-    mem_copy(out, full, m_out_len);
-    secure_zero(full, sizeof(full));
+    mem_copy(out.data(), full, m_out_len);
+    detail::secure_zero_raw(full, sizeof(full));
     (void)init(m_out_len);
+    return Error::ok();
 }
 
-Array<u8> Blake2s::finalize(Allocator* alloc) {
-    if (m_out_len == 0u) return Array<u8>(alloc);
+Result<Array<u8>> Blake2s::finalize(Allocator* alloc) {
+    if (m_out_len == 0u) return Error{ErrorCode::InvalidArgument};
     Array<u8> out(m_out_len, u8{0u}, alloc);
-    finalize(out.data());
+    KEEL_TRY(finalize_into(out.as_mut_ref()));
     return out;
 }
 
-Array<u8> Blake2s::hash(ArrayRef<u8> data, usize out_len, ArrayRef<u8> key, Allocator* alloc) {
-    Blake2s ctx;
-    if (!ctx.init(out_len, key)) return Array<u8>(alloc);
+Result<Array<u8>> Blake2s::hash(ByteRef data, usize out_len, ByteRef key, Allocator* alloc) {
+    KEEL_TRY_ASSIGN(Blake2s ctx, Blake2s::create(out_len, key));
     ctx.update(data);
     return ctx.finalize(alloc);
 }
@@ -419,25 +495,50 @@ void Blake3::init_internal(const u32 key_words[8], u8 flags) noexcept {
     m_flags = flags;
 }
 
+void Blake3::wipe() noexcept {
+    detail::secure_zero_raw(m_key_words, sizeof(m_key_words));
+    detail::secure_zero_raw(&m_chunk, sizeof(m_chunk));
+    detail::secure_zero_raw(m_cv_stack, sizeof(m_cv_stack));
+    m_cv_stack_len = 0u;
+    m_flags = 0u;
+}
+
 Blake3::Blake3() noexcept {
     init_internal(kBlake2sIv, 0u);
 }
 
 Blake3::~Blake3() noexcept {
-    secure_zero(m_key_words, sizeof(m_key_words));
-    secure_zero(&m_chunk, sizeof(m_chunk));
-    secure_zero(m_cv_stack, sizeof(m_cv_stack));
-    m_cv_stack_len = 0u;
+    wipe();
 }
 
-Blake3 Blake3::keyed(const u8 key[32]) noexcept {
-    u32 kw[8] = {};
-    if (key) {
-        for (usize i = 0u; i < 8u; ++i) kw[i] = load_le32(key + i * 4u);
+Blake3::Blake3(Blake3&& other) noexcept
+    : m_chunk(other.m_chunk),
+      m_cv_stack_len(other.m_cv_stack_len),
+      m_flags(other.m_flags) {
+    mem_copy(m_key_words, other.m_key_words, sizeof(m_key_words));
+    mem_copy(m_cv_stack, other.m_cv_stack, sizeof(m_cv_stack));
+    other.wipe();
+}
+
+Blake3& Blake3::operator=(Blake3&& other) noexcept {
+    if (this != &other) {
+        wipe();
+        mem_copy(m_key_words, other.m_key_words, sizeof(m_key_words));
+        m_chunk = other.m_chunk;
+        mem_copy(m_cv_stack, other.m_cv_stack, sizeof(m_cv_stack));
+        m_cv_stack_len = other.m_cv_stack_len;
+        m_flags = other.m_flags;
+        other.wipe();
     }
+    return *this;
+}
+
+Blake3 Blake3::keyed(const StaticArray<u8, kKeySize>& key) noexcept {
+    u32 kw[8] = {};
+    for (usize i = 0u; i < 8u; ++i) kw[i] = load_le32(key.data() + i * 4u);
     Blake3 h;
     h.init_internal(kw, kB3KeyedHash);
-    secure_zero(kw, sizeof(kw));
+    detail::secure_zero_raw(kw, sizeof(kw));
     return h;
 }
 
@@ -445,14 +546,13 @@ Blake3 Blake3::derive_key(StringRef context) noexcept {
     Blake3 ctx_hasher;
     ctx_hasher.init_internal(kBlake2sIv, kB3DeriveKeyContext);
     ctx_hasher.update(context);
-    u8 ctx_key[32];
-    ctx_hasher.finalize(ctx_key, 32u);
+    StaticArray<u8, 32u> ctx_key = ctx_hasher.finalize();
     u32 kw[8];
-    for (usize i = 0u; i < 8u; ++i) kw[i] = load_le32(ctx_key + i * 4u);
+    for (usize i = 0u; i < 8u; ++i) kw[i] = load_le32(ctx_key.data() + i * 4u);
     Blake3 h;
     h.init_internal(kw, kB3DeriveKeyMaterial);
-    secure_zero(ctx_key, sizeof(ctx_key));
-    secure_zero(kw, sizeof(kw));
+    secure_zero(ctx_key.as_mut_ref());
+    detail::secure_zero_raw(kw, sizeof(kw));
     return h;
 }
 
@@ -460,7 +560,7 @@ void Blake3::reset() noexcept {
     u32 kw[8];
     for (usize i = 0u; i < 8u; ++i) kw[i] = m_key_words[i];
     init_internal(kw, m_flags);
-    secure_zero(kw, sizeof(kw));
+    detail::secure_zero_raw(kw, sizeof(kw));
 }
 
 void Blake3::add_chunk_cv(u32 new_cv[8], u64 total_chunks) noexcept {
@@ -474,13 +574,12 @@ void Blake3::add_chunk_cv(u32 new_cv[8], u64 total_chunks) noexcept {
     ++m_cv_stack_len;
 }
 
-void Blake3::update(const u8* data, usize len) noexcept {
-    if (len == 0u || !data) return;
+void Blake3::update(ByteRef data) noexcept {
+    if (data.empty()) return;
     usize off = 0u;
-    while (off < len) {
+    while (off < data.size()) {
         const usize chunk_len = as<usize>(m_chunk.blocks_compressed) * 64u + as<usize>(m_chunk.buf_len);
         if (chunk_len == kChunkSize) {
-            // Finalize current 1024-byte chunk.
             u32 words[16];
             for (usize i = 0u; i < 16u; ++i) words[i] = load_le32(m_chunk.buf + i * 4u);
             const u8 start_flag = (m_chunk.blocks_compressed == 0u) ? kB3ChunkStart : 0u;
@@ -494,9 +593,9 @@ void Blake3::update(const u8* data, usize len) noexcept {
             o.chaining_value(chunk_cv);
             const u64 total_chunks = m_chunk.chunk_counter + 1u;
             add_chunk_cv(chunk_cv, total_chunks);
-            secure_zero(words, sizeof(words));
-            secure_zero(&o, sizeof(o));
-            secure_zero(chunk_cv, sizeof(chunk_cv));
+            detail::secure_zero_raw(words, sizeof(words));
+            detail::secure_zero_raw(&o, sizeof(o));
+            detail::secure_zero_raw(chunk_cv, sizeof(chunk_cv));
 
             for (usize i = 0u; i < 8u; ++i) m_chunk.cv[i] = m_key_words[i];
             m_chunk.chunk_counter = total_chunks;
@@ -513,23 +612,23 @@ void Blake3::update(const u8* data, usize len) noexcept {
             b3_compress(m_chunk.cv, words, m_chunk.chunk_counter, 64u,
                         as<u8>(m_chunk.flags | start_flag), out16);
             for (usize i = 0u; i < 8u; ++i) m_chunk.cv[i] = out16[i];
-            secure_zero(words, sizeof(words));
-            secure_zero(out16, sizeof(out16));
+            detail::secure_zero_raw(words, sizeof(words));
+            detail::secure_zero_raw(out16, sizeof(out16));
             ++m_chunk.blocks_compressed;
             mem_zero(m_chunk.buf, sizeof(m_chunk.buf));
             m_chunk.buf_len = 0u;
         }
 
         const usize want = 64u - as<usize>(m_chunk.buf_len);
-        const usize take = (len - off < want) ? (len - off) : want;
-        mem_copy(m_chunk.buf + m_chunk.buf_len, data + off, take);
+        const usize take = (data.size() - off < want) ? (data.size() - off) : want;
+        mem_copy(m_chunk.buf + m_chunk.buf_len, data.data() + off, take);
         m_chunk.buf_len = as<u8>(m_chunk.buf_len + take);
         off += take;
     }
 }
 
-void Blake3::finalize(u8* out, usize out_len, u64 seek) const noexcept {
-    if (out_len == 0u || !out) return;
+void Blake3::finalize_into(MutByteRef out, u64 seek) const noexcept {
+    if (out.empty()) return;
     u8 padded[64] = {};
     if (m_chunk.buf_len > 0u) mem_copy(padded, m_chunk.buf, m_chunk.buf_len);
     B3Output output{};
@@ -547,64 +646,70 @@ void Blake3::finalize(u8* out, usize out_len, u64 seek) const noexcept {
         output.chaining_value(right_cv);
         output = b3_parent_output(m_cv_stack[remaining], right_cv, m_key_words, m_flags);
     }
-    output.root_output_bytes(out, out_len, seek);
-    secure_zero(right_cv, sizeof(right_cv));
-    secure_zero(&output, sizeof(output));
-    secure_zero(padded, sizeof(padded));
+    output.root_output_bytes(out, seek);
+    detail::secure_zero_raw(right_cv, sizeof(right_cv));
+    detail::secure_zero_raw(&output, sizeof(output));
+    detail::secure_zero_raw(padded, sizeof(padded));
 }
 
-StaticArray<u8, 32u> Blake3::finalize() const noexcept {
-    StaticArray<u8, 32u> out{};
-    finalize(out.data(), 32u, 0u);
+void Blake3::finalize(StaticArray<u8, kDefaultDigestSize>& out) const noexcept {
+    finalize_into(out.as_mut_ref(), 0u);
+}
+
+StaticArray<u8, Blake3::kDefaultDigestSize> Blake3::finalize() const noexcept {
+    StaticArray<u8, kDefaultDigestSize> out{};
+    finalize(out);
     return out;
 }
 
 Array<u8> Blake3::finalize_xof(usize out_len, u64 seek, Allocator* alloc) const {
     Array<u8> out(out_len, u8{0u}, alloc);
-    finalize(out.data(), out_len, seek);
+    finalize_into(out.as_mut_ref(), seek);
     return out;
 }
 
-StaticArray<u8, 32u> Blake3::hash(ArrayRef<u8> data) noexcept {
+StaticArray<u8, Blake3::kDefaultDigestSize> Blake3::hash(ByteRef data) noexcept {
     Blake3 h;
     h.update(data);
     return h.finalize();
 }
 
-StaticArray<u8, 32u> Blake3::keyed_hash(const u8 key[32], ArrayRef<u8> data) noexcept {
+StaticArray<u8, Blake3::kDefaultDigestSize> Blake3::keyed_hash(
+    const StaticArray<u8, kKeySize>& key, ByteRef data) noexcept {
     Blake3 h = Blake3::keyed(key);
     h.update(data);
     return h.finalize();
 }
 
-Array<u8> Blake3::derive(StringRef context, ArrayRef<u8> key_material,
+Array<u8> Blake3::derive(StringRef context, ByteRef key_material,
                          usize out_len, Allocator* alloc) {
     Blake3 h = Blake3::derive_key(context);
     h.update(key_material);
     return h.finalize_xof(out_len, 0u, alloc);
 }
 
-StaticArray<u8, 32u> blake2b_256(ArrayRef<u8> data) noexcept {
+StaticArray<u8, 32u> blake2b_256(ByteRef data) noexcept {
     StaticArray<u8, 32u> out{};
-    Blake2b ctx(32u);
+    Blake2b ctx;
+    (void)ctx.init(32u);
     ctx.update(data);
-    ctx.finalize(out.data());
+    (void)ctx.finalize_into(out.as_mut_ref());
     return out;
 }
 
-StaticArray<u8, 64u> blake2b_512(ArrayRef<u8> data) noexcept {
+StaticArray<u8, 64u> blake2b_512(ByteRef data) noexcept {
     StaticArray<u8, 64u> out{};
-    Blake2b ctx(64u);
+    Blake2b ctx;
     ctx.update(data);
-    ctx.finalize(out.data());
+    (void)ctx.finalize_into(out.as_mut_ref());
     return out;
 }
 
-StaticArray<u8, 32u> blake2s_256(ArrayRef<u8> data) noexcept {
+StaticArray<u8, 32u> blake2s_256(ByteRef data) noexcept {
     StaticArray<u8, 32u> out{};
-    Blake2s ctx(32u);
+    Blake2s ctx;
     ctx.update(data);
-    ctx.finalize(out.data());
+    (void)ctx.finalize_into(out.as_mut_ref());
     return out;
 }
 

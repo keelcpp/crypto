@@ -2,6 +2,7 @@
 
 #include "keel/array.h"
 #include "keel/core.h"
+#include "keel/error.h"
 #include "keel/ref.h"
 #include "keel/static_array.h"
 
@@ -20,9 +21,9 @@ public:
     KeccakSponge& operator=(const KeccakSponge&) noexcept = default;
 
     void reset(usize rate_bytes, u8 domain_pad) noexcept;
-    void absorb(const u8* data, usize len) noexcept;
+    void absorb(ByteRef data) noexcept;
     void finalize_absorb() noexcept;
-    void squeeze(u8* out, usize len) noexcept;
+    void squeeze(MutByteRef out) noexcept;
 
 private:
     void permute() noexcept;
@@ -46,16 +47,16 @@ public:
 
     Sha3_224() noexcept { reset(); }
     void reset() noexcept { m_sponge.reset(kBlockSize, 0x06u); }
-    void update(const u8* data, usize len) noexcept { m_sponge.absorb(data, len); }
-    void update(ArrayRef<u8> data) noexcept { update(data.data(), data.size()); }
+    void update(ByteRef data) noexcept { m_sponge.absorb(data); }
     void update(StringRef data) noexcept {
-        update(reinterpret_cast<const u8*>(data.data()), data.size());
+        update(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
-    void finalize(u8* out) noexcept;
+    void finalize(StaticArray<u8, kDigestSize>& out) noexcept;
+    [[nodiscard]] Error finalize_into(MutByteRef out) noexcept;
     [[nodiscard]] StaticArray<u8, kDigestSize> finalize() noexcept;
-    [[nodiscard]] static StaticArray<u8, kDigestSize> hash(ArrayRef<u8> data) noexcept;
+    [[nodiscard]] static StaticArray<u8, kDigestSize> hash(ByteRef data) noexcept;
     [[nodiscard]] static StaticArray<u8, kDigestSize> hash(StringRef data) noexcept {
-        return hash(ArrayRef<u8>(reinterpret_cast<const u8*>(data.data()), data.size()));
+        return hash(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
 
 private:
@@ -69,16 +70,16 @@ public:
 
     Sha3_256() noexcept { reset(); }
     void reset() noexcept { m_sponge.reset(kBlockSize, 0x06u); }
-    void update(const u8* data, usize len) noexcept { m_sponge.absorb(data, len); }
-    void update(ArrayRef<u8> data) noexcept { update(data.data(), data.size()); }
+    void update(ByteRef data) noexcept { m_sponge.absorb(data); }
     void update(StringRef data) noexcept {
-        update(reinterpret_cast<const u8*>(data.data()), data.size());
+        update(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
-    void finalize(u8* out) noexcept;
+    void finalize(StaticArray<u8, kDigestSize>& out) noexcept;
+    [[nodiscard]] Error finalize_into(MutByteRef out) noexcept;
     [[nodiscard]] StaticArray<u8, kDigestSize> finalize() noexcept;
-    [[nodiscard]] static StaticArray<u8, kDigestSize> hash(ArrayRef<u8> data) noexcept;
+    [[nodiscard]] static StaticArray<u8, kDigestSize> hash(ByteRef data) noexcept;
     [[nodiscard]] static StaticArray<u8, kDigestSize> hash(StringRef data) noexcept {
-        return hash(ArrayRef<u8>(reinterpret_cast<const u8*>(data.data()), data.size()));
+        return hash(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
 
 private:
@@ -92,16 +93,16 @@ public:
 
     Sha3_384() noexcept { reset(); }
     void reset() noexcept { m_sponge.reset(kBlockSize, 0x06u); }
-    void update(const u8* data, usize len) noexcept { m_sponge.absorb(data, len); }
-    void update(ArrayRef<u8> data) noexcept { update(data.data(), data.size()); }
+    void update(ByteRef data) noexcept { m_sponge.absorb(data); }
     void update(StringRef data) noexcept {
-        update(reinterpret_cast<const u8*>(data.data()), data.size());
+        update(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
-    void finalize(u8* out) noexcept;
+    void finalize(StaticArray<u8, kDigestSize>& out) noexcept;
+    [[nodiscard]] Error finalize_into(MutByteRef out) noexcept;
     [[nodiscard]] StaticArray<u8, kDigestSize> finalize() noexcept;
-    [[nodiscard]] static StaticArray<u8, kDigestSize> hash(ArrayRef<u8> data) noexcept;
+    [[nodiscard]] static StaticArray<u8, kDigestSize> hash(ByteRef data) noexcept;
     [[nodiscard]] static StaticArray<u8, kDigestSize> hash(StringRef data) noexcept {
-        return hash(ArrayRef<u8>(reinterpret_cast<const u8*>(data.data()), data.size()));
+        return hash(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
 
 private:
@@ -115,16 +116,16 @@ public:
 
     Sha3_512() noexcept { reset(); }
     void reset() noexcept { m_sponge.reset(kBlockSize, 0x06u); }
-    void update(const u8* data, usize len) noexcept { m_sponge.absorb(data, len); }
-    void update(ArrayRef<u8> data) noexcept { update(data.data(), data.size()); }
+    void update(ByteRef data) noexcept { m_sponge.absorb(data); }
     void update(StringRef data) noexcept {
-        update(reinterpret_cast<const u8*>(data.data()), data.size());
+        update(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
-    void finalize(u8* out) noexcept;
+    void finalize(StaticArray<u8, kDigestSize>& out) noexcept;
+    [[nodiscard]] Error finalize_into(MutByteRef out) noexcept;
     [[nodiscard]] StaticArray<u8, kDigestSize> finalize() noexcept;
-    [[nodiscard]] static StaticArray<u8, kDigestSize> hash(ArrayRef<u8> data) noexcept;
+    [[nodiscard]] static StaticArray<u8, kDigestSize> hash(ByteRef data) noexcept;
     [[nodiscard]] static StaticArray<u8, kDigestSize> hash(StringRef data) noexcept {
-        return hash(ArrayRef<u8>(reinterpret_cast<const u8*>(data.data()), data.size()));
+        return hash(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
 
 private:
@@ -141,14 +142,12 @@ public:
 
     Shake128() noexcept { reset(); }
     void reset() noexcept { m_sponge.reset(kRateBytes, 0x1Fu); }
-    void update(const u8* data, usize len) noexcept { m_sponge.absorb(data, len); }
-    void update(ArrayRef<u8> data) noexcept { update(data.data(), data.size()); }
+    void update(ByteRef data) noexcept { m_sponge.absorb(data); }
     void update(StringRef data) noexcept {
-        update(reinterpret_cast<const u8*>(data.data()), data.size());
+        update(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
-    void squeeze(u8* out, usize len) noexcept { m_sponge.squeeze(out, len); }
-    void squeeze(MutArrayRef<u8> out) noexcept { squeeze(out.data(), out.size()); }
-    [[nodiscard]] static Array<u8> xof(ArrayRef<u8> data, usize out_len, Allocator* alloc = nullptr);
+    void squeeze(MutByteRef out) noexcept { m_sponge.squeeze(out); }
+    [[nodiscard]] static Array<u8> xof(ByteRef data, usize out_len, Allocator* alloc = nullptr);
 
 private:
     detail::KeccakSponge m_sponge;
@@ -160,33 +159,31 @@ public:
 
     Shake256() noexcept { reset(); }
     void reset() noexcept { m_sponge.reset(kRateBytes, 0x1Fu); }
-    void update(const u8* data, usize len) noexcept { m_sponge.absorb(data, len); }
-    void update(ArrayRef<u8> data) noexcept { update(data.data(), data.size()); }
+    void update(ByteRef data) noexcept { m_sponge.absorb(data); }
     void update(StringRef data) noexcept {
-        update(reinterpret_cast<const u8*>(data.data()), data.size());
+        update(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
-    void squeeze(u8* out, usize len) noexcept { m_sponge.squeeze(out, len); }
-    void squeeze(MutArrayRef<u8> out) noexcept { squeeze(out.data(), out.size()); }
-    [[nodiscard]] static Array<u8> xof(ArrayRef<u8> data, usize out_len, Allocator* alloc = nullptr);
+    void squeeze(MutByteRef out) noexcept { m_sponge.squeeze(out); }
+    [[nodiscard]] static Array<u8> xof(ByteRef data, usize out_len, Allocator* alloc = nullptr);
 
 private:
     detail::KeccakSponge m_sponge;
 };
 
 // Convenience one-shot helpers
-[[nodiscard]] inline StaticArray<u8, 28u> sha3_224(ArrayRef<u8> data) noexcept { return Sha3_224::hash(data); }
-[[nodiscard]] inline StaticArray<u8, 32u> sha3_256(ArrayRef<u8> data) noexcept { return Sha3_256::hash(data); }
-[[nodiscard]] inline StaticArray<u8, 48u> sha3_384(ArrayRef<u8> data) noexcept { return Sha3_384::hash(data); }
-[[nodiscard]] inline StaticArray<u8, 64u> sha3_512(ArrayRef<u8> data) noexcept { return Sha3_512::hash(data); }
+[[nodiscard]] inline StaticArray<u8, 28u> sha3_224(ByteRef data) noexcept { return Sha3_224::hash(data); }
+[[nodiscard]] inline StaticArray<u8, 32u> sha3_256(ByteRef data) noexcept { return Sha3_256::hash(data); }
+[[nodiscard]] inline StaticArray<u8, 48u> sha3_384(ByteRef data) noexcept { return Sha3_384::hash(data); }
+[[nodiscard]] inline StaticArray<u8, 64u> sha3_512(ByteRef data) noexcept { return Sha3_512::hash(data); }
 [[nodiscard]] inline StaticArray<u8, 28u> sha3_224(StringRef data) noexcept { return Sha3_224::hash(data); }
 [[nodiscard]] inline StaticArray<u8, 32u> sha3_256(StringRef data) noexcept { return Sha3_256::hash(data); }
 [[nodiscard]] inline StaticArray<u8, 48u> sha3_384(StringRef data) noexcept { return Sha3_384::hash(data); }
 [[nodiscard]] inline StaticArray<u8, 64u> sha3_512(StringRef data) noexcept { return Sha3_512::hash(data); }
 
-[[nodiscard]] inline Array<u8> shake128(ArrayRef<u8> data, usize out_len, Allocator* alloc = nullptr) {
+[[nodiscard]] inline Array<u8> shake128(ByteRef data, usize out_len, Allocator* alloc = nullptr) {
     return Shake128::xof(data, out_len, alloc);
 }
-[[nodiscard]] inline Array<u8> shake256(ArrayRef<u8> data, usize out_len, Allocator* alloc = nullptr) {
+[[nodiscard]] inline Array<u8> shake256(ByteRef data, usize out_len, Allocator* alloc = nullptr) {
     return Shake256::xof(data, out_len, alloc);
 }
 

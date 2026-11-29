@@ -1,7 +1,10 @@
 #pragma once
 
 #include "keel/core.h"
+#include "keel/error.h"
 #include "keel/ref.h"
+#include "keel/result.h"
+#include "keel/static_array.h"
 
 namespace keel::crypto {
 
@@ -16,12 +19,21 @@ inline constexpr usize kEd25519SignatureSize = 64u;
 // ---------------------------------------------------------------------------
 
 // Computes shared secret = X25519(scalar, peer_public).
-// Returns false if the resulting shared secret is all zeros (low-order input).
-[[nodiscard]] bool x25519(const u8 scalar[32], const u8 peer_public[32],
-                          u8 shared_out[32]) noexcept;
+// Returns ErrorCode::VerificationFailed if the resulting shared secret is all zeros (low-order input).
+[[nodiscard]] Error x25519(const StaticArray<u8, kX25519KeySize>& scalar,
+                           const StaticArray<u8, kX25519KeySize>& peer_public,
+                           StaticArray<u8, kX25519KeySize>& shared_out) noexcept;
+
+[[nodiscard]] Result<StaticArray<u8, kX25519KeySize>> x25519(
+    const StaticArray<u8, kX25519KeySize>& scalar,
+    const StaticArray<u8, kX25519KeySize>& peer_public) noexcept;
 
 // Derives the 32-byte X25519 public key from a 32-byte private key (basepoint u = 9).
-void x25519_public_key(const u8 private_key[32], u8 public_out[32]) noexcept;
+void x25519_public_key(const StaticArray<u8, kX25519KeySize>& private_key,
+                       StaticArray<u8, kX25519KeySize>& public_out) noexcept;
+
+[[nodiscard]] StaticArray<u8, kX25519KeySize> x25519_public_key(
+    const StaticArray<u8, kX25519KeySize>& private_key) noexcept;
 
 // ---------------------------------------------------------------------------
 // Ed25519 digital signatures (RFC 8032 — PureEdDSA over Edwards25519)
@@ -29,14 +41,25 @@ void x25519_public_key(const u8 private_key[32], u8 public_out[32]) noexcept;
 // ---------------------------------------------------------------------------
 
 // Derives the 32-byte Ed25519 public key from a 32-byte secret seed.
-void ed25519_public_key(const u8 seed[32], u8 public_out[32]) noexcept;
+void ed25519_public_key(const StaticArray<u8, kEd25519SeedSize>& seed,
+                        StaticArray<u8, kEd25519PublicKeySize>& public_out) noexcept;
+
+[[nodiscard]] StaticArray<u8, kEd25519PublicKeySize> ed25519_public_key(
+    const StaticArray<u8, kEd25519SeedSize>& seed) noexcept;
 
 // Signs `message` deterministically with `seed` (32 bytes), writing a 64-byte signature.
-void ed25519_sign(const u8 seed[32], ArrayRef<u8> message, u8 signature_out[64]) noexcept;
+void ed25519_sign(const StaticArray<u8, kEd25519SeedSize>& seed,
+                  ByteRef message,
+                  StaticArray<u8, kEd25519SignatureSize>& signature_out) noexcept;
+
+[[nodiscard]] StaticArray<u8, kEd25519SignatureSize> ed25519_sign(
+    const StaticArray<u8, kEd25519SeedSize>& seed, ByteRef message) noexcept;
 
 // Verifies a 64-byte Ed25519 `signature` over `message` under `public_key`.
 // Enforces canonical point encoding (y < p) and canonical scalar (S < L).
-[[nodiscard]] bool ed25519_verify(const u8 public_key[32], ArrayRef<u8> message,
-                                  const u8 signature[64]) noexcept;
+// Returns ErrorCode::VerificationFailed on invalid signature.
+[[nodiscard]] Error ed25519_verify(const StaticArray<u8, kEd25519PublicKeySize>& public_key,
+                                   ByteRef message,
+                                   const StaticArray<u8, kEd25519SignatureSize>& signature) noexcept;
 
 } // namespace keel::crypto

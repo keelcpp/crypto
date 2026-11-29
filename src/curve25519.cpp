@@ -119,9 +119,9 @@ bool fe_equal(const Fe& a, const Fe& b) noexcept {
     u8 sb[32];
     fe_pack(sa, a);
     fe_pack(sb, b);
-    const bool eq = ct_equal(ArrayRef<u8>(sa, 32u), ArrayRef<u8>(sb, 32u));
-    secure_zero(sa, sizeof(sa));
-    secure_zero(sb, sizeof(sb));
+    const bool eq = ct_equal(ByteRef(sa, 32u), ByteRef(sb, 32u));
+    detail::secure_zero_raw(sa, sizeof(sa));
+    detail::secure_zero_raw(sb, sizeof(sb));
     return eq;
 }
 
@@ -129,7 +129,7 @@ u8 fe_parity(const Fe& a) noexcept {
     u8 s[32];
     fe_pack(s, a);
     const u8 bit = as<u8>(s[0] & 1u);
-    secure_zero(s, sizeof(s));
+    detail::secure_zero_raw(s, sizeof(s));
     return bit;
 }
 
@@ -401,7 +401,7 @@ void sc_reduce64(u8 out[32], const u8 in[64]) noexcept {
     i64 x[64];
     for (usize i = 0u; i < 64u; ++i) x[i] = as<i64>(in[i]);
     sc_mod_l(out, x);
-    secure_zero(x, sizeof(x));
+    detail::secure_zero_raw(x, sizeof(x));
 }
 
 void clamp_scalar(u8 s[32]) noexcept {
@@ -415,13 +415,15 @@ void clamp_scalar(u8 s[32]) noexcept {
 // ---------------------------------------------------------------------------
 // X25519 (RFC 7748)
 // ---------------------------------------------------------------------------
-bool x25519(const u8 scalar[32], const u8 peer_public[32], u8 shared_out[32]) noexcept {
+Error x25519(const StaticArray<u8, kX25519KeySize>& scalar,
+             const StaticArray<u8, kX25519KeySize>& peer_public,
+             StaticArray<u8, kX25519KeySize>& shared_out) noexcept {
     u8 e[32];
-    mem_copy(e, scalar, 32u);
+    mem_copy(e, scalar.data(), 32u);
     clamp_scalar(e);
 
     Fe x1, x2, z2, x3, z3;
-    fe_unpack(x1, peer_public);
+    fe_unpack(x1, peer_public.data());
     fe_one(x2);
     fe_zero(z2);
     fe_copy(x3, x1);
@@ -464,72 +466,96 @@ bool x25519(const u8 scalar[32], const u8 peer_public[32], u8 shared_out[32]) no
     Fe z2_inv, res;
     fe_inv(z2_inv, z2);
     fe_mul(res, x2, z2_inv);
-    fe_pack(shared_out, res);
+    fe_pack(shared_out.data(), res);
 
     // Reject all-zero output (low-order peer public key) in constant time.
     u8 acc = 0u;
     for (usize i = 0u; i < 32u; ++i) acc |= shared_out[i];
 
-    secure_zero(e, sizeof(e));
-    secure_zero(&x2, sizeof(x2));
-    secure_zero(&z2, sizeof(z2));
-    secure_zero(&x3, sizeof(x3));
-    secure_zero(&z3, sizeof(z3));
-    return acc != 0u;
+    detail::secure_zero_raw(e, sizeof(e));
+    detail::secure_zero_raw(&x2, sizeof(x2));
+    detail::secure_zero_raw(&z2, sizeof(z2));
+    detail::secure_zero_raw(&x3, sizeof(x3));
+    detail::secure_zero_raw(&z3, sizeof(z3));
+    if (acc == 0u) {
+        return Error{ErrorCode::VerificationFailed};
+    }
+    return Error::ok();
 }
 
-void x25519_public_key(const u8 private_key[32], u8 public_out[32]) noexcept {
-    u8 base[32] = {};
+Result<StaticArray<u8, kX25519KeySize>> x25519(
+    const StaticArray<u8, kX25519KeySize>& scalar,
+    const StaticArray<u8, kX25519KeySize>& peer_public) noexcept {
+    StaticArray<u8, kX25519KeySize> out{};
+    KEEL_TRY(x25519(scalar, peer_public, out));
+    return out;
+}
+
+void x25519_public_key(const StaticArray<u8, kX25519KeySize>& private_key,
+                       StaticArray<u8, kX25519KeySize>& public_out) noexcept {
+    StaticArray<u8, kX25519KeySize> base{};
     base[0] = 9u;
     (void)x25519(private_key, base, public_out);
+}
+
+StaticArray<u8, kX25519KeySize> x25519_public_key(
+    const StaticArray<u8, kX25519KeySize>& private_key) noexcept {
+    StaticArray<u8, kX25519KeySize> out{};
+    x25519_public_key(private_key, out);
+    return out;
 }
 
 // ---------------------------------------------------------------------------
 // Ed25519 (RFC 8032)
 // ---------------------------------------------------------------------------
-void ed25519_public_key(const u8 seed[32], u8 public_out[32]) noexcept {
-    StaticArray<u8, 64u> az = sha512(ArrayRef<u8>(seed, 32u));
+void ed25519_public_key(const StaticArray<u8, kEd25519SeedSize>& seed,
+                        StaticArray<u8, kEd25519PublicKeySize>& public_out) noexcept {
+    StaticArray<u8, 64u> az = sha512(seed.as_ref());
     clamp_scalar(az.data());
 
     GePoint pub;
     ge_scalarmult_base(pub, az.data());
-    ge_pack(public_out, pub);
+    ge_pack(public_out.data(), pub);
 
-    secure_zero(az.data(), az.size());
+    secure_zero(az.as_mut_ref());
 }
 
-void ed25519_sign(const u8 seed[32], ArrayRef<u8> message, u8 signature_out[64]) noexcept {
-    StaticArray<u8, 64u> az = sha512(ArrayRef<u8>(seed, 32u));
+StaticArray<u8, kEd25519PublicKeySize> ed25519_public_key(
+    const StaticArray<u8, kEd25519SeedSize>& seed) noexcept {
+    StaticArray<u8, kEd25519PublicKeySize> out{};
+    ed25519_public_key(seed, out);
+    return out;
+}
+
+void ed25519_sign(const StaticArray<u8, kEd25519SeedSize>& seed,
+                  ByteRef message,
+                  StaticArray<u8, kEd25519SignatureSize>& signature_out) noexcept {
+    StaticArray<u8, 64u> az = sha512(seed.as_ref());
     clamp_scalar(az.data());
 
-    // Derive public key A = [a]B.
     GePoint pub;
     ge_scalarmult_base(pub, az.data());
     u8 pub_bytes[32];
     ge_pack(pub_bytes, pub);
 
-    // r = SHA-512(az[32..63] || message) mod L
     Sha512 h;
-    h.update(az.data() + 32u, 32u);
+    h.update(az.slice(32u, 32u));
     h.update(message);
     StaticArray<u8, 64u> r_hash = h.finalize();
     u8 r_sc[32];
     sc_reduce64(r_sc, r_hash.data());
 
-    // R = [r]B -> signature_out[0..31]
     GePoint r_pt;
     ge_scalarmult_base(r_pt, r_sc);
-    ge_pack(signature_out, r_pt);
+    ge_pack(signature_out.data(), r_pt);
 
-    // k = SHA-512(R || A || message) mod L
-    h.update(signature_out, 32u);
-    h.update(pub_bytes, 32u);
+    h.update(signature_out.slice(0u, 32u));
+    h.update(ByteRef(pub_bytes, 32u));
     h.update(message);
     StaticArray<u8, 64u> k_hash = h.finalize();
     u8 k_sc[32];
     sc_reduce64(k_sc, k_hash.data());
 
-    // S = (r + k * a) mod L -> signature_out[32..63]
     i64 x[64] = {};
     for (usize i = 0u; i < 32u; ++i) x[i] = as<i64>(r_sc[i]);
     for (usize i = 0u; i < 32u; ++i) {
@@ -537,53 +563,58 @@ void ed25519_sign(const u8 seed[32], ArrayRef<u8> message, u8 signature_out[64])
             x[i + j] += as<i64>(k_sc[i]) * as<i64>(az[j]);
         }
     }
-    sc_mod_l(signature_out + 32u, x);
+    sc_mod_l(signature_out.data() + 32u, x);
 
-    secure_zero(az.data(), az.size());
-    secure_zero(r_hash.data(), r_hash.size());
-    secure_zero(k_hash.data(), k_hash.size());
-    secure_zero(r_sc, sizeof(r_sc));
-    secure_zero(k_sc, sizeof(k_sc));
-    secure_zero(x, sizeof(x));
+    secure_zero(az.as_mut_ref());
+    secure_zero(r_hash.as_mut_ref());
+    secure_zero(k_hash.as_mut_ref());
+    detail::secure_zero_raw(r_sc, sizeof(r_sc));
+    detail::secure_zero_raw(k_sc, sizeof(k_sc));
+    detail::secure_zero_raw(x, sizeof(x));
 }
 
-bool ed25519_verify(const u8 public_key[32], ArrayRef<u8> message,
-                    const u8 signature[64]) noexcept {
-    // Strict canonical S < L check (RFC 8032 §5.1.7).
-    if (!le32_less(signature + 32u, kOrderL)) {
-        return false;
+StaticArray<u8, kEd25519SignatureSize> ed25519_sign(
+    const StaticArray<u8, kEd25519SeedSize>& seed, ByteRef message) noexcept {
+    StaticArray<u8, kEd25519SignatureSize> sig{};
+    ed25519_sign(seed, message, sig);
+    return sig;
+}
+
+Error ed25519_verify(const StaticArray<u8, kEd25519PublicKeySize>& public_key,
+                     ByteRef message,
+                     const StaticArray<u8, kEd25519SignatureSize>& signature) noexcept {
+    if (!le32_less(signature.data() + 32u, kOrderL)) {
+        return Error{ErrorCode::VerificationFailed};
     }
 
-    // Validate canonical decoding of public key A (unpacked as -A) and R.
     GePoint neg_a;
-    if (!ge_unpack_neg(neg_a, public_key)) {
-        return false;
+    if (!ge_unpack_neg(neg_a, public_key.data())) {
+        return Error{ErrorCode::VerificationFailed};
     }
     GePoint check_r_decode;
-    if (!ge_unpack_neg(check_r_decode, signature)) {
-        return false;
+    if (!ge_unpack_neg(check_r_decode, signature.data())) {
+        return Error{ErrorCode::VerificationFailed};
     }
 
-    // k = SHA-512(R || A || message) mod L
     Sha512 h;
-    h.update(signature, 32u);
-    h.update(public_key, 32u);
+    h.update(signature.slice(0u, 32u));
+    h.update(public_key.as_ref());
     h.update(message);
     StaticArray<u8, 64u> k_hash = h.finalize();
     u8 k_sc[32];
     sc_reduce64(k_sc, k_hash.data());
 
-    // Compute R' = [S]B + [k](-A) and verify encode(R') == R.
     GePoint sb;
     GePoint k_neg_a;
     GePoint r_calc;
-    ge_scalarmult_base(sb, signature + 32u);
+    ge_scalarmult_base(sb, signature.data() + 32u);
     ge_scalarmult(k_neg_a, neg_a, k_sc);
     ge_add(r_calc, sb, k_neg_a);
 
     u8 r_bytes[32];
     ge_pack(r_bytes, r_calc);
-    return ct_equal(ArrayRef<u8>(r_bytes, 32u), ArrayRef<u8>(signature, 32u));
+    const bool ok = ct_equal(ByteRef(r_bytes, 32u), signature.slice(0u, 32u));
+    return ok ? Error::ok() : Error{ErrorCode::VerificationFailed};
 }
 
 } // namespace keel::crypto

@@ -28,8 +28,28 @@ void check_true(StringRef label, bool cond) {
 
 Array<u8> hex_bytes(StringRef hex) {
     auto res = from_hex(hex);
-    check_true("from_hex valid", res.has_value());
-    return res.has_value() ? keel::move(*res) : Array<u8>();
+    check_true("from_hex valid", res.is_ok());
+    return res.is_ok() ? keel::move(res.value()) : Array<u8>();
+}
+
+template <usize N>
+StaticArray<u8, N> hex_fixed(StringRef hex) {
+    const Array<u8> b = hex_bytes(hex);
+    StaticArray<u8, N> out{};
+    check_true("hex_fixed size", b.size() == N);
+    if (b.size() == N) {
+        mem_copy(out.data(), b.data(), N);
+    }
+    return out;
+}
+
+template <usize N>
+Result<StaticArray<u8, N>> try_hex_fixed(StringRef hex) {
+    KEEL_TRY_ASSIGN(const Array<u8> b, from_hex(hex));
+    if (b.size() != N) return Error{ErrorCode::InvalidData};
+    StaticArray<u8, N> out{};
+    mem_copy(out.data(), b.data(), N);
+    return out;
 }
 
 void test_ct_and_hex() {
@@ -37,19 +57,19 @@ void test_ct_and_hex() {
     u8 b[4] = {0xDEu, 0xADu, 0xBEu, 0xEFu};
     u8 c[4] = {0xDEu, 0xADu, 0xBEu, 0xEEu};
 
-    check_true("ct_equal same", ct_equal(ArrayRef<u8>(a, 4u), ArrayRef<u8>(b, 4u)));
-    check_true("ct_equal diff", !ct_equal(ArrayRef<u8>(a, 4u), ArrayRef<u8>(c, 4u)));
-    check_true("ct_equal len", !ct_equal(ArrayRef<u8>(a, 4u), ArrayRef<u8>(b, 3u)));
+    check_true("ct_equal same", ct_equal(ByteRef(a, 4u), ByteRef(b, 4u)));
+    check_true("ct_equal diff", !ct_equal(ByteRef(a, 4u), ByteRef(c, 4u)));
+    check_true("ct_equal len", !ct_equal(ByteRef(a, 4u), ByteRef(b, 3u)));
 
-    check_eq_str("to_hex lower", to_hex(ArrayRef<u8>(a, 4u)).as_ref(), "deadbeef");
-    check_eq_str("to_hex upper", to_hex(ArrayRef<u8>(a, 4u), true).as_ref(), "DEADBEEF");
+    check_eq_str("to_hex lower", to_hex(ByteRef(a, 4u)).as_ref(), "deadbeef");
+    check_eq_str("to_hex upper", to_hex(ByteRef(a, 4u), true).as_ref(), "DEADBEEF");
 
     auto parsed = from_hex("DeAdBeEf");
-    check_true("from_hex ok", parsed.has_value() && ct_equal(parsed->as_ref(), ArrayRef<u8>(a, 4u)));
-    check_true("from_hex odd", !from_hex("abc").has_value());
-    check_true("from_hex bad", !from_hex("zz").has_value());
+    check_true("from_hex ok", parsed.is_ok() && ct_equal(parsed.value().as_ref(), ByteRef(a, 4u)));
+    check_true("from_hex odd", from_hex("abc").error().code == ErrorCode::InvalidData);
+    check_true("from_hex bad", from_hex("zz").error().code == ErrorCode::InvalidData);
 
-    secure_zero(a, 4u);
+    secure_zero(MutByteRef(a, 4u));
     check_true("secure_zero", a[0] == 0u && a[1] == 0u && a[2] == 0u && a[3] == 0u);
 }
 
@@ -103,7 +123,7 @@ void test_sha1_fips() {
     Sha1 million;
     u8 chunk[1000];
     for (usize i = 0u; i < 1000u; ++i) chunk[i] = as<u8>('a');
-    for (usize i = 0u; i < 1000u; ++i) million.update(chunk, 1000u);
+    for (usize i = 0u; i < 1000u; ++i) million.update(ByteRef(chunk, 1000u));
     check_eq_str("SHA1 1M a", to_hex(million.finalize().as_ref()).as_ref(),
                  "34aa973cd4c4daa4f61eeb2bdbad27316534016f");
 }
@@ -129,7 +149,7 @@ void test_sha2_fips() {
     Sha256 m256;
     u8 chunk[1000];
     for (usize i = 0u; i < 1000u; ++i) chunk[i] = as<u8>('a');
-    for (usize i = 0u; i < 1000u; ++i) m256.update(chunk, 1000u);
+    for (usize i = 0u; i < 1000u; ++i) m256.update(ByteRef(chunk, 1000u));
     check_eq_str("SHA256 1M a", to_hex(m256.finalize().as_ref()).as_ref(),
                  "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
 
@@ -154,21 +174,21 @@ void test_sha2_fips() {
 
 void test_polymorphic_digest_and_streaming() {
     auto d = Digest::create("sha256");
-    check_true("create sha256", d.has_value() && d->algorithm() == DigestAlgorithm::Sha256);
-    check_eq_str("alg name", d->algorithm_name(), "SHA-256");
-    check_true("bad alg", !Digest::create("UNKNOWN-999").has_value());
+    check_true("create sha256", d.is_ok() && d.value().algorithm() == DigestAlgorithm::Sha256);
+    check_eq_str("alg name", d.value().algorithm_name(), "SHA-256");
+    check_true("bad alg", Digest::create("UNKNOWN-999").error().code == ErrorCode::InvalidArgument);
 
     // Stream byte-by-byte vs one-shot and verify auto-reset after finalize
     const StringRef msg = "The quick brown fox jumps over the lazy dog";
     for (usize i = 0u; i < msg.size(); ++i) {
-        d->update(reinterpret_cast<const u8*>(msg.data() + i), 1u);
+        d.value().update(ByteRef(reinterpret_cast<const u8*>(msg.data() + i), 1u));
     }
-    const Array<u8> h1 = d->finalize();
+    const Array<u8> h1 = d.value().finalize();
     check_eq_str("streaming sha256", to_hex(h1.as_ref()).as_ref(),
                  "d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592");
 
     // Second finalize immediately after reset must match empty hash
-    const Array<u8> h_empty = d->finalize();
+    const Array<u8> h_empty = d.value().finalize();
     check_eq_str("auto-reset sha256", to_hex(h_empty.as_ref()).as_ref(),
                  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
 
@@ -187,7 +207,7 @@ void test_hmac_rfc4231() {
     // Test Case 1: key = 20x 0x0b, data = "Hi There"
     const Array<u8> k1 = hex_bytes("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b");
     const StringRef d1 = "Hi There";
-    const ArrayRef<u8> d1_bytes(reinterpret_cast<const u8*>(d1.data()), d1.size());
+    const ByteRef d1_bytes(reinterpret_cast<const u8*>(d1.data()), d1.size());
     check_eq_str("HMAC-SHA256 TC1",
                  to_hex(Hmac::compute(DigestAlgorithm::Sha256, k1.as_ref(), d1_bytes).as_ref()).as_ref(),
                  "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
@@ -203,7 +223,7 @@ void test_hmac_rfc4231() {
     k6.resize(131u);
     for (usize i = 0u; i < 131u; ++i) k6[i] = 0xAAu;
     const StringRef d6 = "Test Using Larger Than Block-Size Key - Hash Key First";
-    const ArrayRef<u8> d6_bytes(reinterpret_cast<const u8*>(d6.data()), d6.size());
+    const ByteRef d6_bytes(reinterpret_cast<const u8*>(d6.data()), d6.size());
     check_eq_str("HMAC-SHA256 TC6",
                  to_hex(Hmac::compute(DigestAlgorithm::Sha256, k6.as_ref(), d6_bytes).as_ref()).as_ref(),
                  "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
@@ -212,10 +232,17 @@ void test_hmac_rfc4231() {
                  "80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f3526b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598");
 
     const Array<u8> expected_tag = hex_bytes("60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
-    check_true("HMAC verify ok", Hmac::verify(DigestAlgorithm::Sha256, k6.as_ref(), d6_bytes, expected_tag.as_ref()));
+    check_true("HMAC verify ok", Hmac::verify(DigestAlgorithm::Sha256, k6.as_ref(), d6_bytes, expected_tag.as_ref()).is_ok());
     Array<u8> bad_tag = expected_tag.clone();
     bad_tag[0] ^= 1u;
-    check_true("HMAC verify bad", !Hmac::verify(DigestAlgorithm::Sha256, k6.as_ref(), d6_bytes, bad_tag.as_ref()));
+    check_true("HMAC verify bad", Hmac::verify(DigestAlgorithm::Sha256, k6.as_ref(), d6_bytes, bad_tag.as_ref()).code == ErrorCode::VerificationFailed);
+
+    // Move semantics preserve keyed streaming state
+    Hmac hm1(DigestAlgorithm::Sha256, k6.as_ref());
+    hm1.update(d6_bytes.slice(0u, 10u));
+    Hmac hm2 = keel::move(hm1);
+    hm2.update(d6_bytes.slice(10u));
+    check_true("HMAC move ok", ct_equal(hm2.finalize().as_ref(), expected_tag.as_ref()));
 }
 
 void test_kdf_rfcs() {
@@ -224,88 +251,87 @@ void test_kdf_rfcs() {
     const Array<u8> salt1 = hex_bytes("000102030405060708090a0b0c");
     const Array<u8> info1 = hex_bytes("f0f1f2f3f4f5f6f7f8f9");
     const auto okm1 = hkdf(DigestAlgorithm::Sha256, salt1.as_ref(), ikm1.as_ref(), info1.as_ref(), 42u);
-    check_true("HKDF TC1 has value", okm1.has_value());
-    if (okm1.has_value()) {
-        check_eq_str("HKDF TC1", to_hex(okm1->as_ref()).as_ref(),
+    check_true("HKDF TC1 has value", okm1.is_ok());
+    if (okm1.is_ok()) {
+        check_eq_str("HKDF TC1", to_hex(okm1.value().as_ref()).as_ref(),
                      "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865");
     }
 
     // RFC 5869 HKDF-SHA256 Test Case 3 (empty salt & info)
-    const auto okm3 = hkdf(DigestAlgorithm::Sha256, ArrayRef<u8>(), ikm1.as_ref(), ArrayRef<u8>(), 42u);
-    check_true("HKDF TC3 has value", okm3.has_value());
-    if (okm3.has_value()) {
-        check_eq_str("HKDF TC3", to_hex(okm3->as_ref()).as_ref(),
+    const auto okm3 = hkdf(DigestAlgorithm::Sha256, ByteRef(), ikm1.as_ref(), ByteRef(), 42u);
+    check_true("HKDF TC3 has value", okm3.is_ok());
+    if (okm3.is_ok()) {
+        check_eq_str("HKDF TC3", to_hex(okm3.value().as_ref()).as_ref(),
                      "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8");
     }
 
     // RFC 6070 PBKDF2-HMAC-SHA1 Test Case 1 & 2
     const StringRef pw = "password";
     const StringRef st = "salt";
-    const ArrayRef<u8> pw_b(reinterpret_cast<const u8*>(pw.data()), pw.size());
-    const ArrayRef<u8> st_b(reinterpret_cast<const u8*>(st.data()), st.size());
+    const ByteRef pw_b(reinterpret_cast<const u8*>(pw.data()), pw.size());
+    const ByteRef st_b(reinterpret_cast<const u8*>(st.data()), st.size());
 
     const auto dk1 = pbkdf2_hmac(DigestAlgorithm::Sha1, pw_b, st_b, 1u, 20u);
-    check_true("PBKDF2 TC1", dk1.has_value());
-    if (dk1.has_value()) {
-        check_eq_str("PBKDF2 TC1 hex", to_hex(dk1->as_ref()).as_ref(),
+    check_true("PBKDF2 TC1", dk1.is_ok());
+    if (dk1.is_ok()) {
+        check_eq_str("PBKDF2 TC1 hex", to_hex(dk1.value().as_ref()).as_ref(),
                      "0c60c80f961f0e71f3a9b524af6012062fe037a6");
     }
     const auto dk2 = pbkdf2_hmac(DigestAlgorithm::Sha1, pw_b, st_b, 2u, 20u);
-    check_true("PBKDF2 TC2", dk2.has_value());
-    if (dk2.has_value()) {
-        check_eq_str("PBKDF2 TC2 hex", to_hex(dk2->as_ref()).as_ref(),
+    check_true("PBKDF2 TC2", dk2.is_ok());
+    if (dk2.is_ok()) {
+        check_eq_str("PBKDF2 TC2 hex", to_hex(dk2.value().as_ref()).as_ref(),
                      "ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957");
     }
     const auto dk3 = pbkdf2_hmac(DigestAlgorithm::Sha1, pw_b, st_b, 4096u, 20u);
-    check_true("PBKDF2 TC3", dk3.has_value());
-    if (dk3.has_value()) {
-        check_eq_str("PBKDF2 TC3 hex", to_hex(dk3->as_ref()).as_ref(),
+    check_true("PBKDF2 TC3", dk3.is_ok());
+    if (dk3.is_ok()) {
+        check_eq_str("PBKDF2 TC3 hex", to_hex(dk3.value().as_ref()).as_ref(),
                      "4b007901b765489abead49d926f721d065a429c1");
     }
-    check_true("PBKDF2 iter=0 rejected", !pbkdf2_hmac(DigestAlgorithm::Sha1, pw_b, st_b, 0u, 20u).has_value());
+    check_true("PBKDF2 iter=0 rejected",
+               pbkdf2_hmac(DigestAlgorithm::Sha1, pw_b, st_b, 0u, 20u).error().code == ErrorCode::InvalidArgument);
 }
 
 void test_aes_fips197_and_modes() {
     // FIPS-197 Appendix C.1 (AES-128), C.2 (AES-192), C.3 (AES-256)
-    const Array<u8> pt = hex_bytes("00112233445566778899aabbccddeeff");
+    const StaticArray<u8, 16u> pt = hex_fixed<16u>("00112233445566778899aabbccddeeff");
 
     {
         const Array<u8> k128 = hex_bytes("000102030405060708090a0b0c0d0e0f");
-        Aes aes;
-        check_true("AES-128 init", aes.init(k128.as_ref()) && aes.rounds() == 10u);
-        u8 ct[16] = {};
-        u8 dec[16] = {};
-        aes.encrypt_block(pt.data(), ct);
-        check_eq_str("FIPS-197 AES-128 enc", to_hex(ArrayRef<u8>(ct, 16u)).as_ref(),
+        auto aes_res = Aes::create(k128.as_ref());
+        check_true("AES-128 init", aes_res.is_ok() && aes_res.value().rounds() == 10u);
+        StaticArray<u8, 16u> ct = aes_res.value().encrypt_block(pt);
+        check_eq_str("FIPS-197 AES-128 enc", to_hex(ct.as_ref()).as_ref(),
                      "69c4e0d86a7b0430d8cdb78070b4c55a");
-        aes.decrypt_block(ct, dec);
-        check_eq_str("FIPS-197 AES-128 dec", to_hex(ArrayRef<u8>(dec, 16u)).as_ref(),
+        StaticArray<u8, 16u> dec = aes_res.value().decrypt_block(ct);
+        check_eq_str("FIPS-197 AES-128 dec", to_hex(dec.as_ref()).as_ref(),
                      "00112233445566778899aabbccddeeff");
     }
     {
         const Array<u8> k192 = hex_bytes("000102030405060708090a0b0c0d0e0f1011121314151617");
         Aes aes;
-        check_true("AES-192 init", aes.init(k192.as_ref()) && aes.rounds() == 12u);
-        u8 ct[16] = {};
-        u8 dec[16] = {};
-        aes.encrypt_block(pt.data(), ct);
-        check_eq_str("FIPS-197 AES-192 enc", to_hex(ArrayRef<u8>(ct, 16u)).as_ref(),
+        check_true("AES-192 init", aes.init(k192.as_ref()).is_ok() && aes.rounds() == 12u);
+        StaticArray<u8, 16u> ct{};
+        StaticArray<u8, 16u> dec{};
+        aes.encrypt_block(pt, ct);
+        check_eq_str("FIPS-197 AES-192 enc", to_hex(ct.as_ref()).as_ref(),
                      "dda97ca4864cdfe06eaf70a0ec0d7191");
         aes.decrypt_block(ct, dec);
-        check_eq_str("FIPS-197 AES-192 dec", to_hex(ArrayRef<u8>(dec, 16u)).as_ref(),
+        check_eq_str("FIPS-197 AES-192 dec", to_hex(dec.as_ref()).as_ref(),
                      "00112233445566778899aabbccddeeff");
     }
     {
         const Array<u8> k256 = hex_bytes("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
         Aes aes;
-        check_true("AES-256 init", aes.init(k256.as_ref()) && aes.rounds() == 14u);
-        u8 ct[16] = {};
-        u8 dec[16] = {};
-        aes.encrypt_block(pt.data(), ct);
-        check_eq_str("FIPS-197 AES-256 enc", to_hex(ArrayRef<u8>(ct, 16u)).as_ref(),
+        check_true("AES-256 init", aes.init(k256.as_ref()).is_ok() && aes.rounds() == 14u);
+        StaticArray<u8, 16u> ct{};
+        StaticArray<u8, 16u> dec{};
+        aes.encrypt_block(pt, ct);
+        check_eq_str("FIPS-197 AES-256 enc", to_hex(ct.as_ref()).as_ref(),
                      "8ea2b7ca516745bfeafc49904b496089");
         aes.decrypt_block(ct, dec);
-        check_eq_str("FIPS-197 AES-256 dec", to_hex(ArrayRef<u8>(dec, 16u)).as_ref(),
+        check_eq_str("FIPS-197 AES-256 dec", to_hex(dec.as_ref()).as_ref(),
                      "00112233445566778899aabbccddeeff");
     }
 
@@ -313,13 +339,13 @@ void test_aes_fips197_and_modes() {
     {
         const Array<u8> badk = hex_bytes("0001020304050607");
         Aes aes;
-        check_true("AES bad key len", !aes.init(badk.as_ref()) && !aes.valid());
+        check_true("AES bad key len", aes.init(badk.as_ref()).code == ErrorCode::InvalidArgument && !aes.valid());
     }
 
     // NIST SP 800-38A F.2.1 CBC-AES128.Encrypt & F.5.1 CTR-AES128.Encrypt
     {
         const Array<u8> key = hex_bytes("2b7e151628aed2a6abf7158809cf4f3c");
-        const Array<u8> iv = hex_bytes("000102030405060708090a0b0c0d0e0f");
+        const StaticArray<u8, 16u> iv = hex_fixed<16u>("000102030405060708090a0b0c0d0e0f");
         const Array<u8> msg = hex_bytes(
             "6bc1bee22e409f96e93d7e117393172a"
             "ae2d8a571e03ac9c9eb76fac45af8e51"
@@ -333,39 +359,40 @@ void test_aes_fips197_and_modes() {
 
         Array<u8> ct(msg.size(), u8{0u});
         Array<u8> dec(msg.size(), u8{0u});
-        check_true("CBC-128 raw enc ok", aes_cbc_encrypt_blocks(key.as_ref(), iv.data(), msg.as_ref(), ct.as_mut_ref()));
+        check_true("CBC-128 raw enc ok", aes_cbc_encrypt_blocks(key.as_ref(), iv, msg.as_ref(), ct.as_mut_ref()).is_ok());
         check_eq_str("NIST CBC-128 enc", to_hex(ct.as_ref()).as_ref(), expected_cbc);
-        check_true("CBC-128 raw dec ok", aes_cbc_decrypt_blocks(key.as_ref(), iv.data(), ct.as_ref(), dec.as_mut_ref()));
+        check_true("CBC-128 raw dec ok", aes_cbc_decrypt_blocks(key.as_ref(), iv, ct.as_ref(), dec.as_mut_ref()).is_ok());
         check_true("NIST CBC-128 dec", ct_equal(dec.as_ref(), msg.as_ref()));
 
         // PKCS#7 round-trip: empty, partial, exact block
         const usize lengths[4] = {0u, 1u, 15u, 16u};
         for (usize idx = 0u; idx < 4u; ++idx) {
-            const ArrayRef<u8> slice(msg.data(), lengths[idx]);
-            auto padded_ct = aes_cbc_encrypt(key.as_ref(), iv.data(), slice);
-            check_true("CBC PKCS#7 enc ok", padded_ct.has_value());
-            if (padded_ct.has_value()) {
-                auto unpadded = aes_cbc_decrypt(key.as_ref(), iv.data(), padded_ct->as_ref());
-                check_true("CBC PKCS#7 dec ok", unpadded.has_value() && ct_equal(unpadded->as_ref(), slice));
+            const ByteRef slice(msg.data(), lengths[idx]);
+            auto padded_ct = aes_cbc_encrypt(key.as_ref(), iv, slice);
+            check_true("CBC PKCS#7 enc ok", padded_ct.is_ok());
+            if (padded_ct.is_ok()) {
+                auto unpadded = aes_cbc_decrypt(key.as_ref(), iv, padded_ct.value().as_ref());
+                check_true("CBC PKCS#7 dec ok", unpadded.is_ok() && ct_equal(unpadded.value().as_ref(), slice));
                 // Tamper last ciphertext byte -> padding check must fail
-                Array<u8> bad = padded_ct->clone();
+                Array<u8> bad = padded_ct.value().clone();
                 bad[bad.size() - 1u] ^= 0x01u;
-                check_true("CBC PKCS#7 bad pad", !aes_cbc_decrypt(key.as_ref(), iv.data(), bad.as_ref()).has_value());
+                check_true("CBC PKCS#7 bad pad",
+                           aes_cbc_decrypt(key.as_ref(), iv, bad.as_ref()).error().code == ErrorCode::VerificationFailed);
             }
         }
 
         // NIST SP 800-38A F.5.1 CTR-AES128
-        const Array<u8> ctr_iv = hex_bytes("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff");
+        const StaticArray<u8, 16u> ctr_iv = hex_fixed<16u>("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff");
         const StringRef expected_ctr =
             "874d6191b620e3261bef6864990db6ce"
             "9806f66b7970fdff8617187bb9fffdff"
             "5ae4df3edbd5d35e5b4f09020db03eab"
             "1e031dda2fbe03d1792170a0f3009cee";
         Array<u8> ctr_out(msg.size(), u8{0u});
-        check_true("CTR-128 enc ok", aes_ctr_xor(key.as_ref(), ctr_iv.data(), msg.as_ref(), ctr_out.as_mut_ref()));
+        check_true("CTR-128 enc ok", aes_ctr_xor(key.as_ref(), ctr_iv, msg.as_ref(), ctr_out.as_mut_ref()).is_ok());
         check_eq_str("NIST CTR-128 enc", to_hex(ctr_out.as_ref()).as_ref(), expected_ctr);
         // In-place decrypt
-        check_true("CTR-128 dec in-place", aes_ctr_xor(key.as_ref(), ctr_iv.data(), ctr_out.as_ref(), ctr_out.as_mut_ref()));
+        check_true("CTR-128 dec in-place", aes_ctr_xor(key.as_ref(), ctr_iv, ctr_out.as_ref(), ctr_out.as_mut_ref()).is_ok());
         check_true("NIST CTR-128 dec", ct_equal(ctr_out.as_ref(), msg.as_ref()));
     }
 }
@@ -379,26 +406,25 @@ void test_aes_gcm_nist() {
         const Array<u8> aad = hex_bytes(aad_hex);
         const Array<u8> pt = hex_bytes(pt_hex);
         Array<u8> ct(pt.size(), u8{0u});
-        u8 tag[16] = {};
+        StaticArray<u8, 16u> tag{};
 
         check_true(label, aes_gcm_encrypt(key.as_ref(), iv.as_ref(), aad.as_ref(),
-                                          pt.as_ref(), ct.as_mut_ref(), tag));
+                                          pt.as_ref(), ct.as_mut_ref(), tag).is_ok());
         check_eq_str(label, to_hex(ct.as_ref()).as_ref(), exp_ct_hex);
-        check_eq_str(label, to_hex(ArrayRef<u8>(tag, 16u)).as_ref(), exp_tag_hex);
+        check_eq_str(label, to_hex(tag.as_ref()).as_ref(), exp_tag_hex);
 
         Array<u8> dec(pt.size(), u8{0xAAu});
         check_true(label, aes_gcm_decrypt(key.as_ref(), iv.as_ref(), aad.as_ref(),
-                                          ct.as_ref(), tag, dec.as_mut_ref()));
+                                          ct.as_ref(), tag, dec.as_mut_ref()).is_ok());
         check_true(label, ct_equal(dec.as_ref(), pt.as_ref()));
 
         // Tampered tag must fail and zero `dec`
-        u8 bad_tag[16];
-        mem_copy(bad_tag, tag, 16u);
+        StaticArray<u8, 16u> bad_tag = tag;
         bad_tag[15] ^= 1u;
         for (usize i = 0u; i < dec.size(); ++i) dec[i] = 0x55u;
         check_true("GCM bad tag rejected",
-                   !aes_gcm_decrypt(key.as_ref(), iv.as_ref(), aad.as_ref(),
-                                    ct.as_ref(), bad_tag, dec.as_mut_ref()));
+                   aes_gcm_decrypt(key.as_ref(), iv.as_ref(), aad.as_ref(),
+                                   ct.as_ref(), bad_tag, dec.as_mut_ref()).code == ErrorCode::VerificationFailed);
         bool all_zero = true;
         for (usize i = 0u; i < dec.size(); ++i) {
             if (dec[i] != 0u) all_zero = false;
@@ -482,25 +508,24 @@ void test_aes_gcm_nist() {
 void test_chacha20_poly1305_rfc8439() {
     // RFC 8439 §2.3.2 ChaCha20 block
     {
-        const Array<u8> key = hex_bytes("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
-        const Array<u8> nonce = hex_bytes("000000090000004a00000000");
-        u8 blk[64] = {};
-        chacha20_block(key.data(), 1u, nonce.data(), blk);
+        const StaticArray<u8, 32u> key = hex_fixed<32u>("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+        const StaticArray<u8, 12u> nonce = hex_fixed<12u>("000000090000004a00000000");
+        const StaticArray<u8, 64u> blk = chacha20_block(key, 1u, nonce);
         check_eq_str("RFC8439 ChaCha20 block",
-                     to_hex(ArrayRef<u8>(blk, 64u)).as_ref(),
+                     to_hex(blk.as_ref()).as_ref(),
                      "10f1e7e4d13b5915500fdd1fa32071c4c7d1f4c733c068030422aa9ac3d46c4e"
                      "d2826446079faa0914c2d705d98b02a2b5129cd1de164eb9cbd083e8a2503c4e");
     }
 
     // RFC 8439 §2.4.2 ChaCha20 encryption
     {
-        const Array<u8> key = hex_bytes("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
-        const Array<u8> nonce = hex_bytes("000000000000004a00000000");
+        const StaticArray<u8, 32u> key = hex_fixed<32u>("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+        const StaticArray<u8, 12u> nonce = hex_fixed<12u>("000000000000004a00000000");
         const StringRef msg =
             "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
-        const ArrayRef<u8> pt(reinterpret_cast<const u8*>(msg.data()), msg.size());
+        const ByteRef pt(reinterpret_cast<const u8*>(msg.data()), msg.size());
         Array<u8> ct(pt.size(), u8{0u});
-        check_true("RFC8439 ChaCha20 xor", chacha20_xor(key.data(), 1u, nonce.data(), pt, ct.as_mut_ref()));
+        check_true("RFC8439 ChaCha20 xor", chacha20_xor(key, 1u, nonce, pt, ct.as_mut_ref()).is_ok());
         check_eq_str("RFC8439 ChaCha20 ct", to_hex(ct.as_ref()).as_ref(),
                      "6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0b"
                      "f91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d8"
@@ -510,48 +535,54 @@ void test_chacha20_poly1305_rfc8439() {
 
     // RFC 8439 §2.5.2 Poly1305
     {
-        const Array<u8> key = hex_bytes("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b");
+        const StaticArray<u8, 32u> key = hex_fixed<32u>("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b");
         const StringRef msg = "Cryptographic Forum Research Group";
-        const ArrayRef<u8> bytes(reinterpret_cast<const u8*>(msg.data()), msg.size());
-        const auto tag = Poly1305::mac(key.data(), bytes);
+        const ByteRef bytes(reinterpret_cast<const u8*>(msg.data()), msg.size());
+        const auto tag = Poly1305::mac(key, bytes);
         check_eq_str("RFC8439 Poly1305", to_hex(tag.as_ref()).as_ref(),
                      "a8061dc1305136c6c22b8baf0c0127a9");
+        check_true("Poly1305 verify ok", Poly1305::verify(key, bytes, tag).is_ok());
+        Poly1305 p1(key);
+        p1.update(bytes.slice(0u, 10u));
+        Poly1305 p2 = keel::move(p1);
+        p2.update(bytes.slice(10u));
+        check_true("Poly1305 move ok", p2.finalize() == tag);
     }
 
     // RFC 8439 §2.8.2 ChaCha20-Poly1305 AEAD
     {
-        const Array<u8> key = hex_bytes("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f");
-        const Array<u8> nonce = hex_bytes("070000004041424344454647");
+        const StaticArray<u8, 32u> key = hex_fixed<32u>("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f");
+        const StaticArray<u8, 12u> nonce = hex_fixed<12u>("070000004041424344454647");
         const Array<u8> aad = hex_bytes("50515253c0c1c2c3c4c5c6c7");
         const StringRef msg =
             "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
-        const ArrayRef<u8> pt(reinterpret_cast<const u8*>(msg.data()), msg.size());
+        const ByteRef pt(reinterpret_cast<const u8*>(msg.data()), msg.size());
         Array<u8> ct(pt.size(), u8{0u});
-        u8 tag[16] = {};
+        StaticArray<u8, 16u> tag{};
 
         check_true("RFC8439 AEAD enc",
-                   chacha20_poly1305_encrypt(key.data(), nonce.data(), aad.as_ref(),
-                                             pt, ct.as_mut_ref(), tag));
+                   chacha20_poly1305_encrypt(key, nonce, aad.as_ref(),
+                                             pt, ct.as_mut_ref(), tag).is_ok());
         check_eq_str("RFC8439 AEAD ct", to_hex(ct.as_ref()).as_ref(),
                      "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d6"
                      "3dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b36"
                      "92ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc"
                      "3ff4def08e4b7a9de576d26586cec64b6116");
-        check_eq_str("RFC8439 AEAD tag", to_hex(ArrayRef<u8>(tag, 16u)).as_ref(),
+        check_eq_str("RFC8439 AEAD tag", to_hex(tag.as_ref()).as_ref(),
                      "1ae10b594f09e26a7e902ecbd0600691");
 
         Array<u8> dec(pt.size(), u8{0xAAu});
         check_true("RFC8439 AEAD dec",
-                   chacha20_poly1305_decrypt(key.data(), nonce.data(), aad.as_ref(),
-                                             ct.as_ref(), tag, dec.as_mut_ref()));
+                   chacha20_poly1305_decrypt(key, nonce, aad.as_ref(),
+                                             ct.as_ref(), tag, dec.as_mut_ref()).is_ok());
         check_true("RFC8439 AEAD pt match", ct_equal(dec.as_ref(), pt));
 
         // Tamper AAD -> decrypt must fail and wipe dec
         Array<u8> bad_aad = aad.clone();
         bad_aad[0] ^= 1u;
         check_true("RFC8439 AEAD bad AAD",
-                   !chacha20_poly1305_decrypt(key.data(), nonce.data(), bad_aad.as_ref(),
-                                              ct.as_ref(), tag, dec.as_mut_ref()));
+                   chacha20_poly1305_decrypt(key, nonce, bad_aad.as_ref(),
+                                             ct.as_ref(), tag, dec.as_mut_ref()).code == ErrorCode::VerificationFailed);
         bool wiped = true;
         for (usize i = 0u; i < dec.size(); ++i) {
             if (dec[i] != 0u) wiped = false;
@@ -561,38 +592,37 @@ void test_chacha20_poly1305_rfc8439() {
 
     // draft-irtf-cfrg-xchacha §2.2.1 HChaCha20 & §A.3.1 XChaCha20-Poly1305
     {
-        const Array<u8> key = hex_bytes("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
-        const Array<u8> nonce16 = hex_bytes("000000090000004a0000000031415927");
-        u8 subkey[32] = {};
-        hchacha20(key.data(), nonce16.data(), subkey);
-        check_eq_str("HChaCha20 subkey", to_hex(ArrayRef<u8>(subkey, 32u)).as_ref(),
+        const StaticArray<u8, 32u> key = hex_fixed<32u>("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+        const StaticArray<u8, 16u> nonce16 = hex_fixed<16u>("000000090000004a0000000031415927");
+        const StaticArray<u8, 32u> subkey = hchacha20(key, nonce16);
+        check_eq_str("HChaCha20 subkey", to_hex(subkey.as_ref()).as_ref(),
                      "82413b4227b27bfed30e42508a877d73a0f9e4d58a74a853c12ec41326d3ecdc");
     }
     {
-        const Array<u8> key = hex_bytes("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f");
-        const Array<u8> nonce24 = hex_bytes("404142434445464748494a4b4c4d4e4f5051525354555657");
+        const StaticArray<u8, 32u> key = hex_fixed<32u>("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f");
+        const StaticArray<u8, 24u> nonce24 = hex_fixed<24u>("404142434445464748494a4b4c4d4e4f5051525354555657");
         const Array<u8> aad = hex_bytes("50515253c0c1c2c3c4c5c6c7");
         const StringRef msg =
             "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
-        const ArrayRef<u8> pt(reinterpret_cast<const u8*>(msg.data()), msg.size());
+        const ByteRef pt(reinterpret_cast<const u8*>(msg.data()), msg.size());
         Array<u8> ct(pt.size(), u8{0u});
-        u8 tag[16] = {};
+        StaticArray<u8, 16u> tag{};
 
         check_true("XChaCha20-Poly1305 enc",
-                   xchacha20_poly1305_encrypt(key.data(), nonce24.data(), aad.as_ref(),
-                                              pt, ct.as_mut_ref(), tag));
+                   xchacha20_poly1305_encrypt(key, nonce24, aad.as_ref(),
+                                              pt, ct.as_mut_ref(), tag).is_ok());
         check_eq_str("XChaCha20-Poly1305 ct", to_hex(ct.as_ref()).as_ref(),
                      "bd6d179d3e83d43b9576579493c0e939572a1700252bfaccbed2902c21396cbb"
                      "731c7f1b0b4aa6440bf3a82f4eda7e39ae64c6708c54c216cb96b72e1213b452"
                      "2f8c9ba40db5d945b11b69b982c1bb9e3f3fac2bc369488f76b2383565d3fff9"
                      "21f9664c97637da9768812f615c68b13b52e");
-        check_eq_str("XChaCha20-Poly1305 tag", to_hex(ArrayRef<u8>(tag, 16u)).as_ref(),
+        check_eq_str("XChaCha20-Poly1305 tag", to_hex(tag.as_ref()).as_ref(),
                      "c0875924c1c7987947deafd8780acf49");
 
         Array<u8> dec(pt.size(), u8{0u});
         check_true("XChaCha20-Poly1305 dec",
-                   xchacha20_poly1305_decrypt(key.data(), nonce24.data(), aad.as_ref(),
-                                              ct.as_ref(), tag, dec.as_mut_ref()));
+                   xchacha20_poly1305_decrypt(key, nonce24, aad.as_ref(),
+                                              ct.as_ref(), tag, dec.as_mut_ref()).is_ok());
         check_true("XChaCha20-Poly1305 pt match", ct_equal(dec.as_ref(), pt));
     }
 }
@@ -600,98 +630,95 @@ void test_chacha20_poly1305_rfc8439() {
 void test_x25519_rfc7748() {
     // RFC 7748 §5.2 Test Vector 1
     {
-        const Array<u8> s = hex_bytes("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4");
-        const Array<u8> u = hex_bytes("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c");
-        u8 out[32] = {};
-        check_true("RFC7748 TV1 ok", x25519(s.data(), u.data(), out));
-        check_eq_str("RFC7748 TV1", to_hex(ArrayRef<u8>(out, 32u)).as_ref(),
+        const StaticArray<u8, 32u> s = hex_fixed<32u>("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4");
+        const StaticArray<u8, 32u> u = hex_fixed<32u>("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c");
+        auto out = x25519(s, u);
+        check_true("RFC7748 TV1 ok", out.is_ok());
+        check_eq_str("RFC7748 TV1", to_hex(out.value().as_ref()).as_ref(),
                      "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552");
     }
 
     // RFC 7748 §5.2 Test Vector 2
     {
-        const Array<u8> s = hex_bytes("4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d");
-        const Array<u8> u = hex_bytes("e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493");
-        u8 out[32] = {};
-        check_true("RFC7748 TV2 ok", x25519(s.data(), u.data(), out));
-        check_eq_str("RFC7748 TV2", to_hex(ArrayRef<u8>(out, 32u)).as_ref(),
+        const StaticArray<u8, 32u> s = hex_fixed<32u>("4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d");
+        const StaticArray<u8, 32u> u = hex_fixed<32u>("e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493");
+        auto out = x25519(s, u);
+        check_true("RFC7748 TV2 ok", out.is_ok());
+        check_eq_str("RFC7748 TV2", to_hex(out.value().as_ref()).as_ref(),
                      "95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957");
     }
 
     // RFC 7748 §5.2 iterated test (1 and 1,000 iterations starting at k = u = 9)
     {
-        u8 k[32] = {};
-        u8 u[32] = {};
+        StaticArray<u8, 32u> k{};
+        StaticArray<u8, 32u> u{};
         k[0] = 9u;
         u[0] = 9u;
-        u8 next[32] = {};
+        StaticArray<u8, 32u> next{};
         for (usize it = 1u; it <= 1000u; ++it) {
-            check_true("RFC7748 iter", x25519(k, u, next));
-            mem_copy(u, k, 32u);
-            mem_copy(k, next, 32u);
+            check_true("RFC7748 iter", x25519(k, u, next).is_ok());
+            u = k;
+            k = next;
             if (it == 1u) {
-                check_eq_str("RFC7748 iter 1", to_hex(ArrayRef<u8>(k, 32u)).as_ref(),
+                check_eq_str("RFC7748 iter 1", to_hex(k.as_ref()).as_ref(),
                              "422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079");
             }
         }
-        check_eq_str("RFC7748 iter 1000", to_hex(ArrayRef<u8>(k, 32u)).as_ref(),
+        check_eq_str("RFC7748 iter 1000", to_hex(k.as_ref()).as_ref(),
                      "684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51");
     }
 
     // RFC 7748 §6.1 Diffie-Hellman key exchange (Alice & Bob)
     {
-        const Array<u8> a_priv = hex_bytes("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
-        const Array<u8> b_priv = hex_bytes("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
-        u8 a_pub[32] = {};
-        u8 b_pub[32] = {};
-        x25519_public_key(a_priv.data(), a_pub);
-        x25519_public_key(b_priv.data(), b_pub);
-        check_eq_str("RFC7748 Alice pub", to_hex(ArrayRef<u8>(a_pub, 32u)).as_ref(),
+        const StaticArray<u8, 32u> a_priv = hex_fixed<32u>("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+        const StaticArray<u8, 32u> b_priv = hex_fixed<32u>("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
+        const StaticArray<u8, 32u> a_pub = x25519_public_key(a_priv);
+        const StaticArray<u8, 32u> b_pub = x25519_public_key(b_priv);
+        check_eq_str("RFC7748 Alice pub", to_hex(a_pub.as_ref()).as_ref(),
                      "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a");
-        check_eq_str("RFC7748 Bob pub", to_hex(ArrayRef<u8>(b_pub, 32u)).as_ref(),
+        check_eq_str("RFC7748 Bob pub", to_hex(b_pub.as_ref()).as_ref(),
                      "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f");
 
-        u8 ss_a[32] = {};
-        u8 ss_b[32] = {};
-        check_true("RFC7748 DH A", x25519(a_priv.data(), b_pub, ss_a));
-        check_true("RFC7748 DH B", x25519(b_priv.data(), a_pub, ss_b));
-        check_eq_str("RFC7748 shared A", to_hex(ArrayRef<u8>(ss_a, 32u)).as_ref(),
+        auto ss_a = x25519(a_priv, b_pub);
+        auto ss_b = x25519(b_priv, a_pub);
+        check_true("RFC7748 DH A", ss_a.is_ok());
+        check_true("RFC7748 DH B", ss_b.is_ok());
+        check_eq_str("RFC7748 shared A", to_hex(ss_a.value().as_ref()).as_ref(),
                      "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
-        check_true("RFC7748 shared A==B", ct_equal(ArrayRef<u8>(ss_a, 32u), ArrayRef<u8>(ss_b, 32u)));
+        check_true("RFC7748 shared A==B", ct_equal(ss_a.value().as_ref(), ss_b.value().as_ref()));
 
-        // Low-order all-zero peer public key must return false.
-        u8 zero_peer[32] = {};
-        u8 bad_ss[32] = {};
-        check_true("RFC7748 low-order rejected", !x25519(a_priv.data(), zero_peer, bad_ss));
+        // Low-order all-zero peer public key must return VerificationFailed.
+        StaticArray<u8, 32u> zero_peer{};
+        StaticArray<u8, 32u> bad_ss{};
+        check_true("RFC7748 low-order rejected",
+                   x25519(a_priv, zero_peer, bad_ss).code == ErrorCode::VerificationFailed);
     }
 }
 
 void test_ed25519_rfc8032() {
     auto check_tv = [](StringRef label, StringRef seed_hex, StringRef exp_pub_hex,
                        StringRef msg_hex, StringRef exp_sig_hex) {
-        const Array<u8> seed = hex_bytes(seed_hex);
+        const StaticArray<u8, 32u> seed = hex_fixed<32u>(seed_hex);
         const Array<u8> msg = hex_bytes(msg_hex);
-        u8 pub[32] = {};
-        u8 sig[64] = {};
 
-        ed25519_public_key(seed.data(), pub);
-        check_eq_str(label, to_hex(ArrayRef<u8>(pub, 32u)).as_ref(), exp_pub_hex);
+        const StaticArray<u8, 32u> pub = ed25519_public_key(seed);
+        check_eq_str(label, to_hex(pub.as_ref()).as_ref(), exp_pub_hex);
 
-        ed25519_sign(seed.data(), msg.as_ref(), sig);
-        check_eq_str(label, to_hex(ArrayRef<u8>(sig, 64u)).as_ref(), exp_sig_hex);
-        check_true(label, ed25519_verify(pub, msg.as_ref(), sig));
+        const StaticArray<u8, 64u> sig = ed25519_sign(seed, msg.as_ref());
+        check_eq_str(label, to_hex(sig.as_ref()).as_ref(), exp_sig_hex);
+        check_true(label, ed25519_verify(pub, msg.as_ref(), sig).is_ok());
 
         // Flip 1 bit in signature -> verify must fail
-        u8 bad_sig[64];
-        mem_copy(bad_sig, sig, 64u);
+        StaticArray<u8, 64u> bad_sig = sig;
         bad_sig[63] ^= 1u;
-        check_true("Ed25519 bad sig", !ed25519_verify(pub, msg.as_ref(), bad_sig));
+        check_true("Ed25519 bad sig",
+                   ed25519_verify(pub, msg.as_ref(), bad_sig).code == ErrorCode::VerificationFailed);
 
         // Flip 1 bit in public key -> verify must fail
-        u8 bad_pub[32];
-        mem_copy(bad_pub, pub, 32u);
+        StaticArray<u8, 32u> bad_pub = pub;
         bad_pub[0] ^= 1u;
-        check_true("Ed25519 bad pub", !ed25519_verify(bad_pub, msg.as_ref(), sig));
+        check_true("Ed25519 bad pub",
+                   ed25519_verify(bad_pub, msg.as_ref(), sig).code == ErrorCode::VerificationFailed);
     };
 
     // RFC 8032 §7.1 TEST 1 (empty message)
@@ -720,8 +747,8 @@ void test_ed25519_rfc8032() {
 
     // Malleability check: S + L must be rejected even though (S+L)B == SB
     {
-        const Array<u8> pub = hex_bytes("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
-        Array<u8> sig = hex_bytes(
+        const StaticArray<u8, 32u> pub = hex_fixed<32u>("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+        StaticArray<u8, 64u> sig = hex_fixed<64u>(
             "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
             "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b");
         const u8 order_l[32] = {
@@ -737,21 +764,21 @@ void test_ed25519_rfc8032() {
             carry = sum >> 8u;
         }
         check_true("Ed25519 non-canonical S>=L rejected",
-                   !ed25519_verify(pub.data(), ArrayRef<u8>(), sig.data()));
+                   ed25519_verify(pub, ByteRef(), sig).code == ErrorCode::VerificationFailed);
     }
 
     // Wycheproof adversarial checks:
     // 1. Non-canonical y >= p in public key or R (p = 2^255 - 19 -> 0xedff...7f)
     {
-        u8 noncanon_pub[32];
-        for (usize i = 0u; i < 32u; ++i) noncanon_pub[i] = 0xFFu;
+        StaticArray<u8, 32u> noncanon_pub{};
+        noncanon_pub.fill(0xFFu);
         noncanon_pub[0] = 0xEDu;
         noncanon_pub[31] = 0x7Fu; // y == p
-        u8 dummy_sig[64] = {};
+        StaticArray<u8, 64u> dummy_sig{};
         check_true("Ed25519 non-canonical y==p pub rejected",
-                   !ed25519_verify(noncanon_pub, ArrayRef<u8>(), dummy_sig));
+                   ed25519_verify(noncanon_pub, ByteRef(), dummy_sig).code == ErrorCode::VerificationFailed);
     }
-    // 2. X25519 all 7 known low-order points (RFC 7748 / Wycheproof) must return false
+    // 2. X25519 all 7 known low-order points (RFC 7748 / Wycheproof) must return VerificationFailed
     {
         const StringRef low_order[7] = {
             "0000000000000000000000000000000000000000000000000000000000000000",
@@ -762,11 +789,12 @@ void test_ed25519_rfc8032() {
             "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
             "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"
         };
-        const Array<u8> sk = hex_bytes("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+        const StaticArray<u8, 32u> sk = hex_fixed<32u>("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
         for (usize i = 0u; i < 7u; ++i) {
-            const Array<u8> pt = hex_bytes(low_order[i]);
-            u8 ss[32] = {};
-            check_true("X25519 low-order point rejected", !x25519(sk.data(), pt.data(), ss));
+            const StaticArray<u8, 32u> pt = hex_fixed<32u>(low_order[i]);
+            StaticArray<u8, 32u> ss{};
+            check_true("X25519 low-order point rejected",
+                       x25519(sk, pt, ss).code == ErrorCode::VerificationFailed);
         }
     }
 }
@@ -787,29 +815,29 @@ void test_sha3_and_shake_fips202() {
 
     // Polymorphic Digest & HMAC with SHA3-256
     auto d = Digest::create("SHA3-256");
-    check_true("Digest::create SHA3-256", d.has_value() && d->algorithm() == DigestAlgorithm::Sha3_256);
-    if (d.has_value()) {
-        d->update(StringRef("abc"));
-        check_eq_str("Digest SHA3-256 abc", to_hex(d->finalize().as_ref()).as_ref(),
+    check_true("Digest::create SHA3-256", d.is_ok() && d.value().algorithm() == DigestAlgorithm::Sha3_256);
+    if (d.is_ok()) {
+        d.value().update(StringRef("abc"));
+        check_eq_str("Digest SHA3-256 abc", to_hex(d.value().finalize().as_ref()).as_ref(),
                      "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532");
     }
 
     // SHAKE128 / SHAKE256 incremental squeeze vs one-shot
-    const Array<u8> sk128 = shake128(ArrayRef<u8>(), 32u);
+    const Array<u8> sk128 = shake128(ByteRef(), 32u);
     check_eq_str("SHAKE128 empty 32B", to_hex(sk128.as_ref()).as_ref(),
                  "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26");
-    const Array<u8> sk256 = shake256(ArrayRef<u8>(), 32u);
+    const Array<u8> sk256 = shake256(ByteRef(), 32u);
     check_eq_str("SHAKE256 empty 32B", to_hex(sk256.as_ref()).as_ref(),
                  "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f");
     Shake256 inc;
     u8 p1[13] = {};
     u8 p2[19] = {};
-    inc.squeeze(p1, 13u);
-    inc.squeeze(p2, 19u);
+    inc.squeeze(MutByteRef(p1, 13u));
+    inc.squeeze(MutByteRef(p2, 19u));
     u8 joined[32] = {};
     mem_copy(joined, p1, 13u);
     mem_copy(joined + 13u, p2, 19u);
-    check_true("SHAKE256 incremental squeeze", ct_equal(ArrayRef<u8>(joined, 32u), sk256.as_ref()));
+    check_true("SHAKE256 incremental squeeze", ct_equal(ByteRef(joined, 32u), sk256.as_ref()));
 
     // Streaming chunk-by-chunk equivalence across rate boundaries (168 / 136 / 104 / 72 bytes)
     Array<u8> msg(401u, u8{0u});
@@ -817,21 +845,21 @@ void test_sha3_and_shake_fips202() {
     Sha3_256 s256;
     for (usize i = 0u; i < msg.size(); i += 7u) {
         const usize n = (msg.size() - i < 7u) ? (msg.size() - i) : 7u;
-        s256.update(msg.data() + i, n);
+        s256.update(msg.as_ref().slice(i, n));
     }
     check_true("SHA3-256 streaming==oneshot", ct_equal(s256.finalize().as_ref(), sha3_256(msg.as_ref()).as_ref()));
     Shake128 sk128_stream;
-    for (usize i = 0u; i < msg.size(); ++i) sk128_stream.update(msg.data() + i, 1u);
+    for (usize i = 0u; i < msg.size(); ++i) sk128_stream.update(msg.as_ref().slice(i, 1u));
     Array<u8> sk128_out(211u, u8{0u});
-    sk128_stream.squeeze(sk128_out.data(), 73u);
-    sk128_stream.squeeze(sk128_out.data() + 73u, 138u);
+    sk128_stream.squeeze(sk128_out.as_mut_ref().slice(0u, 73u));
+    sk128_stream.squeeze(sk128_out.as_mut_ref().slice(73u, 138u));
     check_true("SHAKE128 streaming==oneshot", ct_equal(sk128_out.as_ref(), shake128(msg.as_ref(), 211u).as_ref()));
 }
 
 void test_blake_family() {
     // RFC 7693 Appendix A (BLAKE2b-512 "abc") & Appendix B (BLAKE2s-256 "abc")
     const StringRef abc = "abc";
-    const ArrayRef<u8> abc_b(reinterpret_cast<const u8*>(abc.data()), abc.size());
+    const ByteRef abc_b(reinterpret_cast<const u8*>(abc.data()), abc.size());
     check_eq_str("BLAKE2b-512 abc", to_hex(blake2b_512(abc_b).as_ref()).as_ref(),
                  "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d1"
                  "7d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923");
@@ -868,15 +896,16 @@ void test_blake_family() {
     check_eq_str("BLAKE3 len=4097", to_hex(blake3(b3_4097.as_ref()).as_ref()).as_ref(),
                  "9b4052b38f1c5fc8b1f9ff7ac7b27cd242487b3d890d15c96a1c25b8aa0fb995");
     Blake3 stream_b3;
-    for (usize i = 0u; i < b3_2049.size(); ++i) stream_b3.update(b3_2049.data() + i, 1u);
+    for (usize i = 0u; i < b3_2049.size(); ++i) stream_b3.update(b3_2049.as_ref().slice(i, 1u));
     check_true("BLAKE3 streaming==oneshot", ct_equal(stream_b3.finalize().as_ref(), blake3(b3_2049.as_ref()).as_ref()));
     const Array<u8> xof_full = stream_b3.finalize_xof(131u, 0u);
     const Array<u8> xof_tail = stream_b3.finalize_xof(67u, 64u);
-    check_true("BLAKE3 XOF seek=64", ct_equal(ArrayRef<u8>(xof_full.data() + 64u, 67u), xof_tail.as_ref()));
+    check_true("BLAKE3 XOF seek=64", ct_equal(xof_full.as_ref().slice(64u, 67u), xof_tail.as_ref()));
 
     // BLAKE3 official keyed_hash & derive_key vectors (input len=0)
     const StringRef b3_key_str = "whats the Elvish word for friend";
-    const u8* b3_key = reinterpret_cast<const u8*>(b3_key_str.data());
+    StaticArray<u8, 32u> b3_key{};
+    mem_copy(b3_key.data(), b3_key_str.data(), 32u);
     check_eq_str("BLAKE3 keyed len=0",
                  to_hex(Blake3::keyed_hash(b3_key, b3_0.as_ref()).as_ref()).as_ref(),
                  "92b2b75604ed3c761f9d6f62392c8a9227ad0ea3f09573e783f1498a4ed60d26");
@@ -888,25 +917,34 @@ void test_blake_family() {
     Array<u8> b2_msg(305u, u8{0u});
     for (usize i = 0u; i < b2_msg.size(); ++i) b2_msg[i] = as<u8>((i * 29u + 7u) & 0xFFu);
     const Array<u8> b2_key(19u, u8{0x5Au});
-    Blake2b b2b_s(48u, b2_key.as_ref());
+    auto b2b_s = Blake2b::create(48u, b2_key.as_ref());
+    check_true("BLAKE2b create ok", b2b_s.is_ok());
     for (usize i = 0u; i < b2_msg.size(); i += 11u) {
         const usize n = (b2_msg.size() - i < 11u) ? (b2_msg.size() - i) : 11u;
-        b2b_s.update(b2_msg.data() + i, n);
+        b2b_s.value().update(b2_msg.as_ref().slice(i, n));
     }
+    auto b2b_fin = b2b_s.value().finalize();
+    auto b2b_one = Blake2b::hash(b2_msg.as_ref(), 48u, b2_key.as_ref());
     check_true("BLAKE2b keyed streaming==oneshot",
-               ct_equal(b2b_s.finalize().as_ref(), Blake2b::hash(b2_msg.as_ref(), 48u, b2_key.as_ref()).as_ref()));
-    Blake2s b2s_s(20u, b2_key.as_ref());
+               b2b_fin.is_ok() && b2b_one.is_ok() &&
+               ct_equal(b2b_fin.value().as_ref(), b2b_one.value().as_ref()));
+
+    auto b2s_s = Blake2s::create(20u, b2_key.as_ref());
+    check_true("BLAKE2s create ok", b2s_s.is_ok());
     for (usize i = 0u; i < b2_msg.size(); i += 5u) {
         const usize n = (b2_msg.size() - i < 5u) ? (b2_msg.size() - i) : 5u;
-        b2s_s.update(b2_msg.data() + i, n);
+        b2s_s.value().update(b2_msg.as_ref().slice(i, n));
     }
+    auto b2s_fin = b2s_s.value().finalize();
+    auto b2s_one = Blake2s::hash(b2_msg.as_ref(), 20u, b2_key.as_ref());
     check_true("BLAKE2s keyed streaming==oneshot",
-               ct_equal(b2s_s.finalize().as_ref(), Blake2s::hash(b2_msg.as_ref(), 20u, b2_key.as_ref()).as_ref()));
+               b2s_fin.is_ok() && b2s_one.is_ok() &&
+               ct_equal(b2s_fin.value().as_ref(), b2s_one.value().as_ref()));
 
-    Blake2b invalid_b2b(0u);
-    check_true("BLAKE2b invalid ctor safe", invalid_b2b.output_size() == 0u && invalid_b2b.finalize().empty());
-    Blake2s invalid_b2s(33u);
-    check_true("BLAKE2s invalid ctor safe", invalid_b2s.output_size() == 0u && invalid_b2s.finalize().empty());
+    check_true("BLAKE2b invalid create rejected",
+               Blake2b::create(0u).error().code == ErrorCode::InvalidArgument);
+    check_true("BLAKE2s invalid create rejected",
+               Blake2s::create(33u).error().code == ErrorCode::InvalidArgument);
 }
 
 void test_argon2_rfc9106() {
@@ -924,120 +962,129 @@ void test_argon2_rfc9106() {
     params.tag_len = 32u;
 
     params.type = Argon2Type::Argon2d;
-    auto td = argon2(params, pw.as_ref(), salt.as_ref(), secret.as_ref(), ad.as_ref());
-    check_true("RFC9106 Argon2d ok", td.has_value());
-    if (td.has_value()) {
-        check_eq_str("RFC9106 Argon2d", to_hex(td->as_ref()).as_ref(),
+    auto td = argon2(pw.as_ref(), salt.as_ref(), params, secret.as_ref(), ad.as_ref());
+    check_true("RFC9106 Argon2d ok", td.is_ok());
+    if (td.is_ok()) {
+        check_eq_str("RFC9106 Argon2d", to_hex(td.value().as_ref()).as_ref(),
                      "512b391b6f1162975371d30919734294f868e3be3984f3c1a13a4db9fabe4acb");
     }
 
     params.type = Argon2Type::Argon2i;
-    auto ti = argon2(params, pw.as_ref(), salt.as_ref(), secret.as_ref(), ad.as_ref());
-    check_true("RFC9106 Argon2i ok", ti.has_value());
-    if (ti.has_value()) {
-        check_eq_str("RFC9106 Argon2i", to_hex(ti->as_ref()).as_ref(),
+    auto ti = argon2(pw.as_ref(), salt.as_ref(), params, secret.as_ref(), ad.as_ref());
+    check_true("RFC9106 Argon2i ok", ti.is_ok());
+    if (ti.is_ok()) {
+        check_eq_str("RFC9106 Argon2i", to_hex(ti.value().as_ref()).as_ref(),
                      "c814d9d1dc7f37aa13f0d77f2494bda1c8de6b016dd388d29952a4c4672b6ce8");
     }
 
     params.type = Argon2Type::Argon2id;
-    auto tid = argon2(params, pw.as_ref(), salt.as_ref(), secret.as_ref(), ad.as_ref());
-    check_true("RFC9106 Argon2id ok", tid.has_value());
-    if (tid.has_value()) {
-        check_eq_str("RFC9106 Argon2id", to_hex(tid->as_ref()).as_ref(),
+    auto tid = argon2(pw.as_ref(), salt.as_ref(), params, secret.as_ref(), ad.as_ref());
+    check_true("RFC9106 Argon2id ok", tid.is_ok());
+    if (tid.is_ok()) {
+        check_eq_str("RFC9106 Argon2id", to_hex(tid.value().as_ref()).as_ref(),
                      "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659");
     }
 
     // Invalid params rejected (incl. u32 overflow guard on 8 * parallelism)
     Argon2Params bad = params;
     bad.memory_kib = 4u;
-    check_true("Argon2 bad memory rejected", !argon2(bad, pw.as_ref(), salt.as_ref()).has_value());
+    check_true("Argon2 bad memory rejected",
+               argon2(pw.as_ref(), salt.as_ref(), bad).error().code == ErrorCode::InvalidArgument);
     bad = params;
     bad.parallelism = 0x20000000u;
-    check_true("Argon2 overflow parallelism rejected", !argon2(bad, pw.as_ref(), salt.as_ref()).has_value());
+    check_true("Argon2 overflow parallelism rejected",
+               argon2(pw.as_ref(), salt.as_ref(), bad).error().code == ErrorCode::InvalidArgument);
     bad = params;
     bad.tag_len = 3u;
-    check_true("Argon2 short tag rejected", !argon2(bad, pw.as_ref(), salt.as_ref()).has_value());
+    check_true("Argon2 short tag rejected",
+               argon2(pw.as_ref(), salt.as_ref(), bad).error().code == ErrorCode::InvalidArgument);
     bad = params;
     bad.iterations = 0u;
-    check_true("Argon2 zero iterations rejected", !argon2(bad, pw.as_ref(), salt.as_ref()).has_value());
+    check_true("Argon2 zero iterations rejected",
+               argon2(pw.as_ref(), salt.as_ref(), bad).error().code == ErrorCode::InvalidArgument);
 }
 
 void test_random_and_boxes() {
     // 1. OS CSPRNG sanity (two 32-byte draws must not be equal or all-zero)
-    u8 r1[32] = {};
-    u8 r2[32] = {};
-    check_true("random_bytes 1", random_bytes(r1, 32u));
-    check_true("random_bytes 2", random_bytes(r2, 32u));
-    check_true("random_bytes distinct", !ct_equal(ArrayRef<u8>(r1, 32u), ArrayRef<u8>(r2, 32u)));
+    StaticArray<u8, 32u> r1{};
+    StaticArray<u8, 32u> r2{};
+    check_true("random_bytes 1", random_bytes(r1.as_mut_ref()).is_ok());
+    check_true("random_bytes 2", random_bytes(r2.as_mut_ref()).is_ok());
+    check_true("random_bytes distinct", !ct_equal(r1.as_ref(), r2.as_ref()));
 
-    // 2. Keypair generation + X25519 / Ed25519 round-trip
+    // 2. Keypair generation + X25519 / Ed25519 round-trip + move zeroization
     auto alice = generate_x25519_keypair();
     auto bob = generate_x25519_keypair();
-    check_true("gen X25519 keypairs", alice.has_value() && bob.has_value());
-    if (alice.has_value() && bob.has_value()) {
-        u8 ss1[32] = {};
-        u8 ss2[32] = {};
-        check_true("X25519 gen DH1", x25519(alice->secret_key.data(), bob->public_key.data(), ss1));
-        check_true("X25519 gen DH2", x25519(bob->secret_key.data(), alice->public_key.data(), ss2));
-        check_true("X25519 gen DH match", ct_equal(ArrayRef<u8>(ss1, 32u), ArrayRef<u8>(ss2, 32u)));
+    check_true("gen X25519 keypairs", alice.is_ok() && bob.is_ok());
+    if (alice.is_ok() && bob.is_ok()) {
+        auto ss1 = x25519(alice.value().secret_key, bob.value().public_key);
+        auto ss2 = x25519(bob.value().secret_key, alice.value().public_key);
+        check_true("X25519 gen DH1", ss1.is_ok());
+        check_true("X25519 gen DH2", ss2.is_ok());
+        check_true("X25519 gen DH match", ct_equal(ss1.value().as_ref(), ss2.value().as_ref()));
     }
 
     auto ed = generate_ed25519_keypair();
-    check_true("gen Ed25519 keypair", ed.has_value());
-    if (ed.has_value()) {
+    check_true("gen Ed25519 keypair", ed.is_ok());
+    if (ed.is_ok()) {
         const StringRef msg = "keelcpp crypto verification message";
-        const ArrayRef<u8> m(reinterpret_cast<const u8*>(msg.data()), msg.size());
-        u8 sig[64] = {};
-        ed25519_sign(ed->seed.data(), m, sig);
-        check_true("Ed25519 gen verify", ed25519_verify(ed->public_key.data(), m, sig));
+        const ByteRef m(reinterpret_cast<const u8*>(msg.data()), msg.size());
+        const StaticArray<u8, 64u> sig = ed25519_sign(ed.value().seed, m);
+        check_true("Ed25519 gen verify", ed25519_verify(ed.value().public_key, m, sig).is_ok());
+
+        Ed25519KeyPair moved_ed = keel::move(ed.value());
+        StaticArray<u8, 32u> zeros{};
+        check_true("Ed25519KeyPair move zeroes source seed",
+                   ct_equal(ed.value().seed.as_ref(), zeros.as_ref()));
+        check_true("Ed25519KeyPair moved verify",
+                   ed25519_verify(moved_ed.public_key, m, sig).is_ok());
     }
 
     // 3. SecretBox seal/open + tamper rejection + distinct nonces
     const StringRef pt_s = "Secret payload for keel::crypto::secret_box";
     const StringRef aad_s = "header-context";
-    const ArrayRef<u8> pt(reinterpret_cast<const u8*>(pt_s.data()), pt_s.size());
-    const ArrayRef<u8> aad(reinterpret_cast<const u8*>(aad_s.data()), aad_s.size());
+    const ByteRef pt(reinterpret_cast<const u8*>(pt_s.data()), pt_s.size());
+    const ByteRef aad(reinterpret_cast<const u8*>(aad_s.data()), aad_s.size());
     auto s1 = secret_box_seal(r1, pt, aad);
     auto s2 = secret_box_seal(r1, pt, aad);
-    check_true("SecretBox seal ok", s1.has_value() && s2.has_value());
-    if (s1.has_value() && s2.has_value()) {
-        check_true("SecretBox randomized nonce", !ct_equal(s1->as_ref(), s2->as_ref()));
-        auto opened = secret_box_open(r1, s1->as_ref(), aad);
-        check_true("SecretBox open ok", opened.has_value() && ct_equal(opened->as_ref(), pt));
-        check_true("SecretBox wrong key fails", !secret_box_open(r2, s1->as_ref(), aad).has_value());
-        check_true("SecretBox wrong AAD fails", !secret_box_open(r1, s1->as_ref(), ArrayRef<u8>()).has_value());
-        Array<u8> tampered = s1->clone();
+    check_true("SecretBox seal ok", s1.is_ok() && s2.is_ok());
+    if (s1.is_ok() && s2.is_ok()) {
+        check_true("SecretBox randomized nonce", !ct_equal(s1.value().as_ref(), s2.value().as_ref()));
+        auto opened = secret_box_open(r1, s1.value().as_ref(), aad);
+        check_true("SecretBox open ok", opened.is_ok() && ct_equal(opened.value().as_ref(), pt));
+        check_true("SecretBox wrong key fails",
+                   secret_box_open(r2, s1.value().as_ref(), aad).error().code == ErrorCode::VerificationFailed);
+        check_true("SecretBox wrong AAD fails",
+                   secret_box_open(r1, s1.value().as_ref(), ByteRef()).error().code == ErrorCode::VerificationFailed);
+        Array<u8> tampered = s1.value().clone();
         tampered[tampered.size() - 1u] ^= 1u;
-        check_true("SecretBox tampered tag fails", !secret_box_open(r1, tampered.as_ref(), aad).has_value());
+        check_true("SecretBox tampered tag fails",
+                   secret_box_open(r1, tampered.as_ref(), aad).error().code == ErrorCode::VerificationFailed);
+        check_true("SecretBox truncated fails",
+                   secret_box_open(r1, tampered.as_ref().slice(0u, 10u), aad).error().code == ErrorCode::InvalidData);
     }
 
     // 4. SealedBox seal/open + wrong recipient + low-order ephemeral rejection
-    if (alice.has_value() && bob.has_value()) {
-        auto sb = sealed_box_seal(alice->public_key.data(), pt, aad);
-        check_true("SealedBox seal ok", sb.has_value());
-        if (sb.has_value()) {
-            auto opened = sealed_box_open(alice->secret_key.data(), alice->public_key.data(),
-                                          sb->as_ref(), aad);
-            check_true("SealedBox open ok", opened.has_value() && ct_equal(opened->as_ref(), pt));
+    if (alice.is_ok() && bob.is_ok()) {
+        auto sb = sealed_box_seal(alice.value().public_key, pt, aad);
+        check_true("SealedBox seal ok", sb.is_ok());
+        if (sb.is_ok()) {
+            auto opened = sealed_box_open(alice.value().secret_key, alice.value().public_key,
+                                          sb.value().as_ref(), aad);
+            check_true("SealedBox open ok", opened.is_ok() && ct_equal(opened.value().as_ref(), pt));
             check_true("SealedBox wrong recipient fails",
-                       !sealed_box_open(bob->secret_key.data(), bob->public_key.data(),
-                                        sb->as_ref(), aad).has_value());
-            Array<u8> bad_ephem = sb->clone();
+                       sealed_box_open(bob.value().secret_key, bob.value().public_key,
+                                       sb.value().as_ref(), aad).error().code == ErrorCode::VerificationFailed);
+            Array<u8> bad_ephem = sb.value().clone();
             for (usize i = 0u; i < 32u; ++i) bad_ephem[i] = 0u;
             check_true("SealedBox zero ephem fails",
-                       !sealed_box_open(alice->secret_key.data(), alice->public_key.data(),
-                                        bad_ephem.as_ref(), aad).has_value());
+                       sealed_box_open(alice.value().secret_key, alice.value().public_key,
+                                       bad_ephem.as_ref(), aad).error().code == ErrorCode::VerificationFailed);
         }
     }
-
-    // 5. Null-pointer defense-in-depth on box APIs
-    check_true("SecretBox seal null key rejected", !secret_box_seal(nullptr, pt, aad).has_value());
-    check_true("SecretBox open null key rejected", !secret_box_open(nullptr, pt, aad).has_value());
-    check_true("SealedBox seal null pub rejected", !sealed_box_seal(nullptr, pt, aad).has_value());
-    check_true("SealedBox open null keys rejected", !sealed_box_open(nullptr, nullptr, pt, aad).has_value());
 }
 
-Optional<Array<u8>> parse_cli_hex(StringRef s) {
+Result<Array<u8>> parse_cli_hex(StringRef s) {
     if (s == "-") return Array<u8>{};
     return from_hex(s);
 }
@@ -1045,19 +1092,12 @@ Optional<Array<u8>> parse_cli_hex(StringRef s) {
 } // namespace
 
 int main(int argc, char** argv) {
-    // Optional CLI mode for cross-verification scripts:
-    //   test_crypto --hash <alg> <hex_msg>
-    //   test_crypto --hmac <alg> <hex_key> <hex_msg>
-    //   test_crypto --aes-cbc-enc <hex_key> <hex_iv> <hex_pt>
-    //   test_crypto --aes-ctr <hex_key> <hex_iv> <hex_in>
-    //   test_crypto --aes-gcm-enc <hex_key> <hex_nonce> <hex_aad> <hex_pt>
-    //   test_crypto --chacha20-poly1305-enc <hex_key> <hex_nonce> <hex_aad> <hex_pt>
     if (argc == 4 && StringRef(argv[1]) == "--hash") {
         auto d = Digest::create(StringRef(argv[2]));
         auto msg = parse_cli_hex(StringRef(argv[3]));
-        if (!d.has_value() || !msg.has_value()) return 2;
-        d->update(msg->as_ref());
-        const String line = format("{}\n", to_hex(d->finalize().as_ref()));
+        if (!d.is_ok() || !msg.is_ok()) return 2;
+        d.value().update(msg.value().as_ref());
+        const String line = format("{}\n", to_hex(d.value().finalize().as_ref()));
         stdout_write(line.as_ref());
         return 0;
     }
@@ -1065,29 +1105,29 @@ int main(int argc, char** argv) {
         auto alg = parse_digest_algorithm(StringRef(argv[2]));
         auto key = parse_cli_hex(StringRef(argv[3]));
         auto msg = parse_cli_hex(StringRef(argv[4]));
-        if (!alg.has_value() || !key.has_value() || !msg.has_value()) return 2;
-        const String line = format("{}\n", to_hex(Hmac::compute(*alg, key->as_ref(), msg->as_ref()).as_ref()));
+        if (!alg.is_ok() || !key.is_ok() || !msg.is_ok()) return 2;
+        const String line = format("{}\n", to_hex(Hmac::compute(alg.value(), key.value().as_ref(), msg.value().as_ref()).as_ref()));
         stdout_write(line.as_ref());
         return 0;
     }
     if (argc == 5 && StringRef(argv[1]) == "--aes-cbc-enc") {
         auto key = parse_cli_hex(StringRef(argv[2]));
-        auto iv = parse_cli_hex(StringRef(argv[3]));
+        auto iv = try_hex_fixed<16u>(StringRef(argv[3]));
         auto pt = parse_cli_hex(StringRef(argv[4]));
-        if (!key.has_value() || !iv.has_value() || !pt.has_value() || iv->size() != 16u) return 2;
-        auto ct = aes_cbc_encrypt(key->as_ref(), iv->data(), pt->as_ref());
-        if (!ct.has_value()) return 3;
-        const String line = format("{}\n", to_hex(ct->as_ref()));
+        if (!key.is_ok() || !iv.is_ok() || !pt.is_ok()) return 2;
+        auto ct = aes_cbc_encrypt(key.value().as_ref(), iv.value(), pt.value().as_ref());
+        if (!ct.is_ok()) return 3;
+        const String line = format("{}\n", to_hex(ct.value().as_ref()));
         stdout_write(line.as_ref());
         return 0;
     }
     if (argc == 5 && StringRef(argv[1]) == "--aes-ctr") {
         auto key = parse_cli_hex(StringRef(argv[2]));
-        auto iv = parse_cli_hex(StringRef(argv[3]));
+        auto iv = try_hex_fixed<16u>(StringRef(argv[3]));
         auto in = parse_cli_hex(StringRef(argv[4]));
-        if (!key.has_value() || !iv.has_value() || !in.has_value() || iv->size() != 16u) return 2;
-        Array<u8> out(in->size(), u8{0u});
-        if (!aes_ctr_xor(key->as_ref(), iv->data(), in->as_ref(), out.as_mut_ref())) return 3;
+        if (!key.is_ok() || !iv.is_ok() || !in.is_ok()) return 2;
+        Array<u8> out(in.value().size(), u8{0u});
+        if (!aes_ctr_xor(key.value().as_ref(), iv.value(), in.value().as_ref(), out.as_mut_ref()).is_ok()) return 3;
         const String line = format("{}\n", to_hex(out.as_ref()));
         stdout_write(line.as_ref());
         return 0;
@@ -1097,80 +1137,75 @@ int main(int argc, char** argv) {
         auto nonce = parse_cli_hex(StringRef(argv[3]));
         auto aad = parse_cli_hex(StringRef(argv[4]));
         auto pt = parse_cli_hex(StringRef(argv[5]));
-        if (!key.has_value() || !nonce.has_value() || !aad.has_value() || !pt.has_value()) return 2;
-        Array<u8> ct(pt->size(), u8{0u});
-        u8 tag[16] = {};
-        if (!aes_gcm_encrypt(key->as_ref(), nonce->as_ref(), aad->as_ref(),
-                             pt->as_ref(), ct.as_mut_ref(), tag)) return 3;
-        const String line = format("{} {}\n", to_hex(ct.as_ref()), to_hex(ArrayRef<u8>(tag, 16u)));
+        if (!key.is_ok() || !nonce.is_ok() || !aad.is_ok() || !pt.is_ok()) return 2;
+        Array<u8> ct(pt.value().size(), u8{0u});
+        StaticArray<u8, 16u> tag{};
+        if (!aes_gcm_encrypt(key.value().as_ref(), nonce.value().as_ref(), aad.value().as_ref(),
+                             pt.value().as_ref(), ct.as_mut_ref(), tag).is_ok()) return 3;
+        const String line = format("{} {}\n", to_hex(ct.as_ref()), to_hex(tag.as_ref()));
         stdout_write(line.as_ref());
         return 0;
     }
     if (argc == 6 && StringRef(argv[1]) == "--chacha20-poly1305-enc") {
-        auto key = parse_cli_hex(StringRef(argv[2]));
-        auto nonce = parse_cli_hex(StringRef(argv[3]));
+        auto key = try_hex_fixed<32u>(StringRef(argv[2]));
+        auto nonce = try_hex_fixed<12u>(StringRef(argv[3]));
         auto aad = parse_cli_hex(StringRef(argv[4]));
         auto pt = parse_cli_hex(StringRef(argv[5]));
-        if (!key.has_value() || !nonce.has_value() || !aad.has_value() || !pt.has_value() ||
-            key->size() != 32u || nonce->size() != 12u) return 2;
-        Array<u8> ct(pt->size(), u8{0u});
-        u8 tag[16] = {};
-        if (!chacha20_poly1305_encrypt(key->data(), nonce->data(), aad->as_ref(),
-                                       pt->as_ref(), ct.as_mut_ref(), tag)) return 3;
-        const String line = format("{} {}\n", to_hex(ct.as_ref()), to_hex(ArrayRef<u8>(tag, 16u)));
+        if (!key.is_ok() || !nonce.is_ok() || !aad.is_ok() || !pt.is_ok()) return 2;
+        Array<u8> ct(pt.value().size(), u8{0u});
+        StaticArray<u8, 16u> tag{};
+        if (!chacha20_poly1305_encrypt(key.value(), nonce.value(), aad.value().as_ref(),
+                                       pt.value().as_ref(), ct.as_mut_ref(), tag).is_ok()) return 3;
+        const String line = format("{} {}\n", to_hex(ct.as_ref()), to_hex(tag.as_ref()));
         stdout_write(line.as_ref());
         return 0;
     }
     if (argc == 4 && StringRef(argv[1]) == "--x25519") {
-        auto s = parse_cli_hex(StringRef(argv[2]));
-        auto u = parse_cli_hex(StringRef(argv[3]));
-        if (!s.has_value() || !u.has_value() || s->size() != 32u || u->size() != 32u) return 2;
-        u8 out[32] = {};
-        if (!x25519(s->data(), u->data(), out)) return 3;
-        const String line = format("{}\n", to_hex(ArrayRef<u8>(out, 32u)));
+        auto s = try_hex_fixed<32u>(StringRef(argv[2]));
+        auto u = try_hex_fixed<32u>(StringRef(argv[3]));
+        if (!s.is_ok() || !u.is_ok()) return 2;
+        auto out = x25519(s.value(), u.value());
+        if (!out.is_ok()) return 3;
+        const String line = format("{}\n", to_hex(out.value().as_ref()));
         stdout_write(line.as_ref());
         return 0;
     }
     if (argc == 3 && StringRef(argv[1]) == "--x25519-pub") {
-        auto s = parse_cli_hex(StringRef(argv[2]));
-        if (!s.has_value() || s->size() != 32u) return 2;
-        u8 out[32] = {};
-        x25519_public_key(s->data(), out);
-        const String line = format("{}\n", to_hex(ArrayRef<u8>(out, 32u)));
+        auto s = try_hex_fixed<32u>(StringRef(argv[2]));
+        if (!s.is_ok()) return 2;
+        const StaticArray<u8, 32u> out = x25519_public_key(s.value());
+        const String line = format("{}\n", to_hex(out.as_ref()));
         stdout_write(line.as_ref());
         return 0;
     }
     if (argc == 3 && StringRef(argv[1]) == "--ed25519-pub") {
-        auto s = parse_cli_hex(StringRef(argv[2]));
-        if (!s.has_value() || s->size() != 32u) return 2;
-        u8 out[32] = {};
-        ed25519_public_key(s->data(), out);
-        const String line = format("{}\n", to_hex(ArrayRef<u8>(out, 32u)));
+        auto s = try_hex_fixed<32u>(StringRef(argv[2]));
+        if (!s.is_ok()) return 2;
+        const StaticArray<u8, 32u> out = ed25519_public_key(s.value());
+        const String line = format("{}\n", to_hex(out.as_ref()));
         stdout_write(line.as_ref());
         return 0;
     }
     if (argc == 4 && StringRef(argv[1]) == "--ed25519-sign") {
-        auto s = parse_cli_hex(StringRef(argv[2]));
+        auto s = try_hex_fixed<32u>(StringRef(argv[2]));
         auto msg = parse_cli_hex(StringRef(argv[3]));
-        if (!s.has_value() || !msg.has_value() || s->size() != 32u) return 2;
-        u8 sig[64] = {};
-        ed25519_sign(s->data(), msg->as_ref(), sig);
-        const String line = format("{}\n", to_hex(ArrayRef<u8>(sig, 64u)));
+        if (!s.is_ok() || !msg.is_ok()) return 2;
+        const StaticArray<u8, 64u> sig = ed25519_sign(s.value(), msg.value().as_ref());
+        const String line = format("{}\n", to_hex(sig.as_ref()));
         stdout_write(line.as_ref());
         return 0;
     }
     if (argc == 6 && StringRef(argv[1]) == "--xchacha20-poly1305-enc") {
-        auto key = parse_cli_hex(StringRef(argv[2]));
-        auto nonce = parse_cli_hex(StringRef(argv[3]));
+        auto key = try_hex_fixed<32u>(StringRef(argv[2]));
+        auto nonce = try_hex_fixed<24u>(StringRef(argv[3]));
         auto aad = parse_cli_hex(StringRef(argv[4]));
         auto pt = parse_cli_hex(StringRef(argv[5]));
-        if (!key.has_value() || !nonce.has_value() || !aad.has_value() || !pt.has_value() ||
-            key->size() != 32u || nonce->size() != 24u) return 2;
-        Array<u8> ct(pt->size(), u8{0u});
-        u8 tag[16] = {};
-        if (!xchacha20_poly1305_encrypt(key->data(), nonce->data(), aad->as_ref(),
-                                        pt->as_ref(), ct.as_mut_ref(), tag)) return 3;
-        const String line = format("{} {}\n", to_hex(ct.as_ref()), to_hex(ArrayRef<u8>(tag, 16u)));
+        if (!key.is_ok() || !nonce.is_ok() || !aad.is_ok() || !pt.is_ok()) return 2;
+        Array<u8> ct(pt.value().size(), u8{0u});
+        StaticArray<u8, 16u> tag{};
+        if (!xchacha20_poly1305_encrypt(key.value(), nonce.value(), aad.value().as_ref(),
+                                        pt.value().as_ref(), ct.as_mut_ref(), tag).is_ok()) return 3;
+        const String line = format("{} {}\n", to_hex(ct.as_ref()), to_hex(tag.as_ref()));
         stdout_write(line.as_ref());
         return 0;
     }
@@ -1178,10 +1213,10 @@ int main(int argc, char** argv) {
         auto bits = parse_u64(StringRef(argv[2]));
         auto out_len = parse_u64(StringRef(argv[3]));
         auto msg = parse_cli_hex(StringRef(argv[4]));
-        if (!bits.is_ok() || !out_len.is_ok() || !msg.has_value()) return 2;
+        if (!bits.is_ok() || !out_len.is_ok() || !msg.is_ok()) return 2;
         Array<u8> out = (bits.value() == 128u)
-            ? shake128(msg->as_ref(), as<usize>(out_len.value()))
-            : shake256(msg->as_ref(), as<usize>(out_len.value()));
+            ? shake128(msg.value().as_ref(), as<usize>(out_len.value()))
+            : shake256(msg.value().as_ref(), as<usize>(out_len.value()));
         const String line = format("{}\n", to_hex(out.as_ref()));
         stdout_write(line.as_ref());
         return 0;
@@ -1191,11 +1226,12 @@ int main(int argc, char** argv) {
         auto out_len = parse_u64(StringRef(argv[3]));
         auto key = parse_cli_hex(StringRef(argv[4]));
         auto msg = parse_cli_hex(StringRef(argv[5]));
-        if (!out_len.is_ok() || !key.has_value() || !msg.has_value()) return 2;
-        Array<u8> out = (variant == "2b")
-            ? Blake2b::hash(msg->as_ref(), as<usize>(out_len.value()), key->as_ref())
-            : Blake2s::hash(msg->as_ref(), as<usize>(out_len.value()), key->as_ref());
-        const String line = format("{}\n", to_hex(out.as_ref()));
+        if (!out_len.is_ok() || !key.is_ok() || !msg.is_ok()) return 2;
+        auto out = (variant == "2b")
+            ? Blake2b::hash(msg.value().as_ref(), as<usize>(out_len.value()), key.value().as_ref())
+            : Blake2s::hash(msg.value().as_ref(), as<usize>(out_len.value()), key.value().as_ref());
+        if (!out.is_ok()) return 3;
+        const String line = format("{}\n", to_hex(out.value().as_ref()));
         stdout_write(line.as_ref());
         return 0;
     }
@@ -1203,19 +1239,21 @@ int main(int argc, char** argv) {
         const StringRef mode(argv[2]);
         auto key_or_ctx = parse_cli_hex(StringRef(argv[3]));
         auto msg = parse_cli_hex(StringRef(argv[4]));
-        if (!key_or_ctx.has_value() || !msg.has_value()) return 2;
+        if (!key_or_ctx.is_ok() || !msg.is_ok()) return 2;
         Array<u8> out;
         if (mode == "hash") {
             Blake3 h;
-            h.update(msg->as_ref());
+            h.update(msg.value().as_ref());
             out = h.finalize_xof(64u);
-        } else if (mode == "keyed" && key_or_ctx->size() == 32u) {
-            Blake3 h = Blake3::keyed(key_or_ctx->data());
-            h.update(msg->as_ref());
+        } else if (mode == "keyed" && key_or_ctx.value().size() == 32u) {
+            StaticArray<u8, 32u> k{};
+            mem_copy(k.data(), key_or_ctx.value().data(), 32u);
+            Blake3 h = Blake3::keyed(k);
+            h.update(msg.value().as_ref());
             out = h.finalize_xof(64u);
         } else if (mode == "derive") {
-            StringRef ctx_s(reinterpret_cast<const char*>(key_or_ctx->data()), key_or_ctx->size());
-            out = Blake3::derive(ctx_s, msg->as_ref(), 64u);
+            StringRef ctx_s(reinterpret_cast<const char*>(key_or_ctx.value().data()), key_or_ctx.value().size());
+            out = Blake3::derive(ctx_s, msg.value().as_ref(), 64u);
         } else {
             return 2;
         }
@@ -1232,9 +1270,9 @@ int main(int argc, char** argv) {
         auto pw = parse_cli_hex(StringRef(argv[7]));
         auto salt = parse_cli_hex(StringRef(argv[8]));
         auto ad = parse_cli_hex(StringRef(argv[9]));
-        Optional<Array<u8>> sec = (argc == 11) ? parse_cli_hex(StringRef(argv[10])) : Optional<Array<u8>>(Array<u8>{});
+        Result<Array<u8>> sec = (argc == 11) ? parse_cli_hex(StringRef(argv[10])) : Result<Array<u8>>(Array<u8>{});
         if (!m.is_ok() || !t.is_ok() || !p.is_ok() || !tlen.is_ok() ||
-            !pw.has_value() || !salt.has_value() || !ad.has_value() || !sec.has_value()) return 2;
+            !pw.is_ok() || !salt.is_ok() || !ad.is_ok() || !sec.is_ok()) return 2;
         Argon2Params ap{};
         ap.type = (variant == "d") ? Argon2Type::Argon2d
                 : (variant == "i") ? Argon2Type::Argon2i : Argon2Type::Argon2id;
@@ -1242,19 +1280,18 @@ int main(int argc, char** argv) {
         ap.iterations = as<u32>(t.value());
         ap.parallelism = as<u32>(p.value());
         ap.tag_len = as<u32>(tlen.value());
-        auto tag = argon2(ap, pw->as_ref(), salt->as_ref(), sec->as_ref(), ad->as_ref());
-        if (!tag.has_value()) return 3;
-        const String line = format("{}\n", to_hex(tag->as_ref()));
+        auto tag = argon2(pw.value().as_ref(), salt.value().as_ref(), ap, sec.value().as_ref(), ad.value().as_ref());
+        if (!tag.is_ok()) return 3;
+        const String line = format("{}\n", to_hex(tag.value().as_ref()));
         stdout_write(line.as_ref());
         return 0;
     }
     if (argc == 5 && StringRef(argv[1]) == "--ed25519-verify") {
-        auto pub = parse_cli_hex(StringRef(argv[2]));
+        auto pub = try_hex_fixed<32u>(StringRef(argv[2]));
         auto msg = parse_cli_hex(StringRef(argv[3]));
-        auto sig = parse_cli_hex(StringRef(argv[4]));
-        if (!pub.has_value() || !msg.has_value() || !sig.has_value() ||
-            pub->size() != 32u || sig->size() != 64u) return 2;
-        const bool ok = ed25519_verify(pub->data(), msg->as_ref(), sig->data());
+        auto sig = try_hex_fixed<64u>(StringRef(argv[4]));
+        if (!pub.is_ok() || !msg.is_ok() || !sig.is_ok()) return 2;
+        const bool ok = ed25519_verify(pub.value(), msg.value().as_ref(), sig.value()).is_ok();
         stdout_write(ok ? "1\n" : "0\n");
         return 0;
     }
@@ -1264,11 +1301,12 @@ int main(int argc, char** argv) {
         auto ikm = parse_cli_hex(StringRef(argv[4]));
         auto info = parse_cli_hex(StringRef(argv[5]));
         auto out_len = parse_u64(StringRef(argv[6]));
-        if (!alg.has_value() || !salt.has_value() || !ikm.has_value() ||
-            !info.has_value() || !out_len.is_ok()) return 2;
-        auto okm = hkdf(*alg, salt->as_ref(), ikm->as_ref(), info->as_ref(), as<usize>(out_len.value()));
-        if (!okm.has_value()) return 3;
-        const String line = format("{}\n", to_hex(okm->as_ref()));
+        if (!alg.is_ok() || !salt.is_ok() || !ikm.is_ok() ||
+            !info.is_ok() || !out_len.is_ok()) return 2;
+        auto okm = hkdf(alg.value(), salt.value().as_ref(), ikm.value().as_ref(),
+                        info.value().as_ref(), as<usize>(out_len.value()));
+        if (!okm.is_ok()) return 3;
+        const String line = format("{}\n", to_hex(okm.value().as_ref()));
         stdout_write(line.as_ref());
         return 0;
     }
@@ -1278,12 +1316,12 @@ int main(int argc, char** argv) {
         auto salt = parse_cli_hex(StringRef(argv[4]));
         auto iters = parse_u64(StringRef(argv[5]));
         auto out_len = parse_u64(StringRef(argv[6]));
-        if (!alg.has_value() || !pw.has_value() || !salt.has_value() ||
+        if (!alg.is_ok() || !pw.is_ok() || !salt.is_ok() ||
             !iters.is_ok() || !out_len.is_ok()) return 2;
-        auto dk = pbkdf2_hmac(*alg, pw->as_ref(), salt->as_ref(),
+        auto dk = pbkdf2_hmac(alg.value(), pw.value().as_ref(), salt.value().as_ref(),
                               as<u32>(iters.value()), as<usize>(out_len.value()));
-        if (!dk.has_value()) return 3;
-        const String line = format("{}\n", to_hex(dk->as_ref()));
+        if (!dk.is_ok()) return 3;
+        const String line = format("{}\n", to_hex(dk.value().as_ref()));
         stdout_write(line.as_ref());
         return 0;
     }

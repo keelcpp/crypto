@@ -190,7 +190,7 @@ inline constexpr u64 kSha512K[80] = {
 // Algorithm metadata
 // ---------------------------------------------------------------------------
 
-Optional<DigestAlgorithm> parse_digest_algorithm(StringRef name) noexcept {
+Result<DigestAlgorithm> parse_digest_algorithm(StringRef name) noexcept {
     if (eq_ascii_ci(name, "MD2")) return DigestAlgorithm::Md2;
     if (eq_ascii_ci(name, "MD5")) return DigestAlgorithm::Md5;
     if (eq_ascii_ci(name, "SHA-1") || eq_ascii_ci(name, "SHA1") || eq_ascii_ci(name, "SHA")) {
@@ -204,7 +204,7 @@ Optional<DigestAlgorithm> parse_digest_algorithm(StringRef name) noexcept {
     if (eq_ascii_ci(name, "SHA3-256") || eq_ascii_ci(name, "SHA3_256")) return DigestAlgorithm::Sha3_256;
     if (eq_ascii_ci(name, "SHA3-384") || eq_ascii_ci(name, "SHA3_384")) return DigestAlgorithm::Sha3_384;
     if (eq_ascii_ci(name, "SHA3-512") || eq_ascii_ci(name, "SHA3_512")) return DigestAlgorithm::Sha3_512;
-    return {};
+    return Error{ErrorCode::InvalidArgument};
 }
 
 StringRef digest_algorithm_name(DigestAlgorithm alg) noexcept {
@@ -265,9 +265,9 @@ usize digest_block_size(DigestAlgorithm alg) noexcept {
 Md2::Md2() noexcept { reset(); }
 
 Md2::~Md2() noexcept {
-    secure_zero(m_state, sizeof(m_state));
-    secure_zero(m_checksum, sizeof(m_checksum));
-    secure_zero(m_buf, sizeof(m_buf));
+    detail::secure_zero_raw(m_state, sizeof(m_state));
+    detail::secure_zero_raw(m_checksum, sizeof(m_checksum));
+    detail::secure_zero_raw(m_buf, sizeof(m_buf));
     m_buf_len = 0u;
 }
 
@@ -293,12 +293,12 @@ void Md2::transform(const u8 block[16]) noexcept {
     }
 }
 
-void Md2::update(const u8* data, usize len) noexcept {
-    if (!data || len == 0u) return;
+void Md2::update(ByteRef data) noexcept {
+    if (data.empty()) return;
     usize offset = 0u;
-    while (offset < len) {
-        const usize take = (len - offset < 16u - m_buf_len) ? (len - offset) : (16u - m_buf_len);
-        copy_bytes(m_buf + m_buf_len, data + offset, take);
+    while (offset < data.size()) {
+        const usize take = (data.size() - offset < 16u - m_buf_len) ? (data.size() - offset) : (16u - m_buf_len);
+        copy_bytes(m_buf + m_buf_len, data.data() + offset, take);
         m_buf_len += take;
         offset += take;
         if (m_buf_len == 16u) {
@@ -314,12 +314,11 @@ void Md2::update(const u8* data, usize len) noexcept {
     }
 }
 
-void Md2::finalize(u8* out) noexcept {
+void Md2::finalize_raw(u8 out[kDigestSize]) noexcept {
     const u8 pad = as<u8>(16u - m_buf_len);
     for (usize i = m_buf_len; i < 16u; ++i) {
         m_buf[i] = pad;
     }
-    // Update checksum with padded final block and compress it.
     u8 l = m_checksum[15];
     for (usize j = 0u; j < 16u; ++j) {
         const u8 c = m_buf[j];
@@ -327,21 +326,28 @@ void Md2::finalize(u8* out) noexcept {
         m_checksum[j] = l;
     }
     transform(m_buf);
-    // Compress the 16-byte checksum block (without updating checksum).
     transform(m_checksum);
-    if (out) {
-        copy_bytes(out, m_state, kDigestSize);
-    }
+    copy_bytes(out, m_state, kDigestSize);
     reset();
+}
+
+void Md2::finalize(StaticArray<u8, kDigestSize>& out) noexcept {
+    finalize_raw(out.data());
+}
+
+Error Md2::finalize_into(MutByteRef out) noexcept {
+    if (out.size() < kDigestSize) return Error{ErrorCode::InvalidArgument};
+    finalize_raw(out.data());
+    return Error::ok();
 }
 
 StaticArray<u8, Md2::kDigestSize> Md2::finalize() noexcept {
     StaticArray<u8, kDigestSize> out{};
-    finalize(out.data());
+    finalize_raw(out.data());
     return out;
 }
 
-StaticArray<u8, Md2::kDigestSize> Md2::hash(ArrayRef<u8> data) noexcept {
+StaticArray<u8, Md2::kDigestSize> Md2::hash(ByteRef data) noexcept {
     Md2 ctx;
     ctx.update(data);
     return ctx.finalize();
@@ -354,8 +360,8 @@ StaticArray<u8, Md2::kDigestSize> Md2::hash(ArrayRef<u8> data) noexcept {
 Md5::Md5() noexcept { reset(); }
 
 Md5::~Md5() noexcept {
-    secure_zero(m_state, sizeof(m_state));
-    secure_zero(m_buf, sizeof(m_buf));
+    detail::secure_zero_raw(m_state, sizeof(m_state));
+    detail::secure_zero_raw(m_buf, sizeof(m_buf));
     m_total_bytes = 0u;
     m_buf_len = 0u;
 }
@@ -407,16 +413,18 @@ void Md5::transform(const u8 block[64]) noexcept {
     m_state[1] += b;
     m_state[2] += c;
     m_state[3] += d;
-    secure_zero(m, sizeof(m));
+    detail::secure_zero_raw(m, sizeof(m));
 }
 
-void Md5::update(const u8* data, usize len) noexcept {
-    if (!data || len == 0u) return;
+void Md5::update(ByteRef data) noexcept {
+    if (data.empty()) return;
+    const usize len = data.size();
+    const u8* ptr = data.data();
     m_total_bytes += as<u64>(len);
     usize offset = 0u;
     if (m_buf_len > 0u) {
         const usize take = (len < 64u - m_buf_len) ? len : (64u - m_buf_len);
-        copy_bytes(m_buf + m_buf_len, data, take);
+        copy_bytes(m_buf + m_buf_len, ptr, take);
         m_buf_len += take;
         offset += take;
         if (m_buf_len == 64u) {
@@ -425,17 +433,17 @@ void Md5::update(const u8* data, usize len) noexcept {
         }
     }
     while (offset + 64u <= len) {
-        transform(data + offset);
+        transform(ptr + offset);
         offset += 64u;
     }
     if (offset < len) {
         const usize rem = len - offset;
-        copy_bytes(m_buf, data + offset, rem);
+        copy_bytes(m_buf, ptr + offset, rem);
         m_buf_len = rem;
     }
 }
 
-void Md5::finalize(u8* out) noexcept {
+void Md5::finalize_raw(u8 out[kDigestSize]) noexcept {
     const u64 bit_len = m_total_bytes * 8u;
     m_buf[m_buf_len++] = 0x80u;
     if (m_buf_len > 56u) {
@@ -447,21 +455,29 @@ void Md5::finalize(u8* out) noexcept {
     store_le64(m_buf + 56u, bit_len);
     transform(m_buf);
 
-    if (out) {
-        for (usize i = 0u; i < 4u; ++i) {
-            store_le32(out + i * 4u, m_state[i]);
-        }
+    for (usize i = 0u; i < 4u; ++i) {
+        store_le32(out + i * 4u, m_state[i]);
     }
     reset();
 }
 
+void Md5::finalize(StaticArray<u8, kDigestSize>& out) noexcept {
+    finalize_raw(out.data());
+}
+
+Error Md5::finalize_into(MutByteRef out) noexcept {
+    if (out.size() < kDigestSize) return Error{ErrorCode::InvalidArgument};
+    finalize_raw(out.data());
+    return Error::ok();
+}
+
 StaticArray<u8, Md5::kDigestSize> Md5::finalize() noexcept {
     StaticArray<u8, kDigestSize> out{};
-    finalize(out.data());
+    finalize_raw(out.data());
     return out;
 }
 
-StaticArray<u8, Md5::kDigestSize> Md5::hash(ArrayRef<u8> data) noexcept {
+StaticArray<u8, Md5::kDigestSize> Md5::hash(ByteRef data) noexcept {
     Md5 ctx;
     ctx.update(data);
     return ctx.finalize();
@@ -474,8 +490,8 @@ StaticArray<u8, Md5::kDigestSize> Md5::hash(ArrayRef<u8> data) noexcept {
 Sha1::Sha1() noexcept { reset(); }
 
 Sha1::~Sha1() noexcept {
-    secure_zero(m_state, sizeof(m_state));
-    secure_zero(m_buf, sizeof(m_buf));
+    detail::secure_zero_raw(m_state, sizeof(m_state));
+    detail::secure_zero_raw(m_buf, sizeof(m_buf));
     m_total_bytes = 0u;
     m_buf_len = 0u;
 }
@@ -535,16 +551,18 @@ void Sha1::transform(const u8 block[64]) noexcept {
     m_state[2] += c;
     m_state[3] += d;
     m_state[4] += e;
-    secure_zero(w, sizeof(w));
+    detail::secure_zero_raw(w, sizeof(w));
 }
 
-void Sha1::update(const u8* data, usize len) noexcept {
-    if (!data || len == 0u) return;
+void Sha1::update(ByteRef data) noexcept {
+    if (data.empty()) return;
+    const usize len = data.size();
+    const u8* ptr = data.data();
     m_total_bytes += as<u64>(len);
     usize offset = 0u;
     if (m_buf_len > 0u) {
         const usize take = (len < 64u - m_buf_len) ? len : (64u - m_buf_len);
-        copy_bytes(m_buf + m_buf_len, data, take);
+        copy_bytes(m_buf + m_buf_len, ptr, take);
         m_buf_len += take;
         offset += take;
         if (m_buf_len == 64u) {
@@ -553,17 +571,17 @@ void Sha1::update(const u8* data, usize len) noexcept {
         }
     }
     while (offset + 64u <= len) {
-        transform(data + offset);
+        transform(ptr + offset);
         offset += 64u;
     }
     if (offset < len) {
         const usize rem = len - offset;
-        copy_bytes(m_buf, data + offset, rem);
+        copy_bytes(m_buf, ptr + offset, rem);
         m_buf_len = rem;
     }
 }
 
-void Sha1::finalize(u8* out) noexcept {
+void Sha1::finalize_raw(u8 out[kDigestSize]) noexcept {
     const u64 bit_len = m_total_bytes * 8u;
     m_buf[m_buf_len++] = 0x80u;
     if (m_buf_len > 56u) {
@@ -575,21 +593,29 @@ void Sha1::finalize(u8* out) noexcept {
     store_be64(m_buf + 56u, bit_len);
     transform(m_buf);
 
-    if (out) {
-        for (usize i = 0u; i < 5u; ++i) {
-            store_be32(out + i * 4u, m_state[i]);
-        }
+    for (usize i = 0u; i < 5u; ++i) {
+        store_be32(out + i * 4u, m_state[i]);
     }
     reset();
 }
 
+void Sha1::finalize(StaticArray<u8, kDigestSize>& out) noexcept {
+    finalize_raw(out.data());
+}
+
+Error Sha1::finalize_into(MutByteRef out) noexcept {
+    if (out.size() < kDigestSize) return Error{ErrorCode::InvalidArgument};
+    finalize_raw(out.data());
+    return Error::ok();
+}
+
 StaticArray<u8, Sha1::kDigestSize> Sha1::finalize() noexcept {
     StaticArray<u8, kDigestSize> out{};
-    finalize(out.data());
+    finalize_raw(out.data());
     return out;
 }
 
-StaticArray<u8, Sha1::kDigestSize> Sha1::hash(ArrayRef<u8> data) noexcept {
+StaticArray<u8, Sha1::kDigestSize> Sha1::hash(ByteRef data) noexcept {
     Sha1 ctx;
     ctx.update(data);
     return ctx.finalize();
@@ -602,8 +628,8 @@ StaticArray<u8, Sha1::kDigestSize> Sha1::hash(ArrayRef<u8> data) noexcept {
 Sha256::Sha256() noexcept { reset(); }
 
 Sha256::~Sha256() noexcept {
-    secure_zero(m_state, sizeof(m_state));
-    secure_zero(m_buf, sizeof(m_buf));
+    detail::secure_zero_raw(m_state, sizeof(m_state));
+    detail::secure_zero_raw(m_buf, sizeof(m_buf));
     m_total_bytes = 0u;
     m_buf_len = 0u;
 }
@@ -665,16 +691,18 @@ void Sha256::transform(const u8 block[64]) noexcept {
     m_state[5] += f;
     m_state[6] += g;
     m_state[7] += h;
-    secure_zero(w, sizeof(w));
+    detail::secure_zero_raw(w, sizeof(w));
 }
 
-void Sha256::update(const u8* data, usize len) noexcept {
-    if (!data || len == 0u) return;
+void Sha256::update(ByteRef data) noexcept {
+    if (data.empty()) return;
+    const usize len = data.size();
+    const u8* ptr = data.data();
     m_total_bytes += as<u64>(len);
     usize offset = 0u;
     if (m_buf_len > 0u) {
         const usize take = (len < 64u - m_buf_len) ? len : (64u - m_buf_len);
-        copy_bytes(m_buf + m_buf_len, data, take);
+        copy_bytes(m_buf + m_buf_len, ptr, take);
         m_buf_len += take;
         offset += take;
         if (m_buf_len == 64u) {
@@ -683,12 +711,12 @@ void Sha256::update(const u8* data, usize len) noexcept {
         }
     }
     while (offset + 64u <= len) {
-        transform(data + offset);
+        transform(ptr + offset);
         offset += 64u;
     }
     if (offset < len) {
         const usize rem = len - offset;
-        copy_bytes(m_buf, data + offset, rem);
+        copy_bytes(m_buf, ptr + offset, rem);
         m_buf_len = rem;
     }
 }
@@ -713,18 +741,25 @@ void Sha256::finalize_truncated(u8* out, usize out_bytes) noexcept {
     }
 }
 
-void Sha256::finalize(u8* out) noexcept {
-    finalize_truncated(out, kDigestSize);
+void Sha256::finalize(StaticArray<u8, kDigestSize>& out) noexcept {
+    finalize_truncated(out.data(), kDigestSize);
     reset();
+}
+
+Error Sha256::finalize_into(MutByteRef out) noexcept {
+    if (out.size() < kDigestSize) return Error{ErrorCode::InvalidArgument};
+    finalize_truncated(out.data(), kDigestSize);
+    reset();
+    return Error::ok();
 }
 
 StaticArray<u8, Sha256::kDigestSize> Sha256::finalize() noexcept {
     StaticArray<u8, kDigestSize> out{};
-    finalize(out.data());
+    finalize(out);
     return out;
 }
 
-StaticArray<u8, Sha256::kDigestSize> Sha256::hash(ArrayRef<u8> data) noexcept {
+StaticArray<u8, Sha256::kDigestSize> Sha256::hash(ByteRef data) noexcept {
     Sha256 ctx;
     ctx.update(data);
     return ctx.finalize();
@@ -733,20 +768,27 @@ StaticArray<u8, Sha256::kDigestSize> Sha256::hash(ArrayRef<u8> data) noexcept {
 Sha224::Sha224() noexcept { reset(); }
 Sha224::~Sha224() noexcept = default;
 void Sha224::reset() noexcept { m_core.reset_with_iv(kSha224Iv); }
-void Sha224::update(const u8* data, usize len) noexcept { m_core.update(data, len); }
+void Sha224::update(ByteRef data) noexcept { m_core.update(data); }
 
-void Sha224::finalize(u8* out) noexcept {
-    m_core.finalize_truncated(out, kDigestSize);
+void Sha224::finalize(StaticArray<u8, kDigestSize>& out) noexcept {
+    m_core.finalize_truncated(out.data(), kDigestSize);
     reset();
+}
+
+Error Sha224::finalize_into(MutByteRef out) noexcept {
+    if (out.size() < kDigestSize) return Error{ErrorCode::InvalidArgument};
+    m_core.finalize_truncated(out.data(), kDigestSize);
+    reset();
+    return Error::ok();
 }
 
 StaticArray<u8, Sha224::kDigestSize> Sha224::finalize() noexcept {
     StaticArray<u8, kDigestSize> out{};
-    finalize(out.data());
+    finalize(out);
     return out;
 }
 
-StaticArray<u8, Sha224::kDigestSize> Sha224::hash(ArrayRef<u8> data) noexcept {
+StaticArray<u8, Sha224::kDigestSize> Sha224::hash(ByteRef data) noexcept {
     Sha224 ctx;
     ctx.update(data);
     return ctx.finalize();
@@ -759,8 +801,8 @@ StaticArray<u8, Sha224::kDigestSize> Sha224::hash(ArrayRef<u8> data) noexcept {
 Sha512::Sha512() noexcept { reset(); }
 
 Sha512::~Sha512() noexcept {
-    secure_zero(m_state, sizeof(m_state));
-    secure_zero(m_buf, sizeof(m_buf));
+    detail::secure_zero_raw(m_state, sizeof(m_state));
+    detail::secure_zero_raw(m_buf, sizeof(m_buf));
     m_total_lo = 0u;
     m_total_hi = 0u;
     m_buf_len = 0u;
@@ -824,11 +866,13 @@ void Sha512::transform(const u8 block[128]) noexcept {
     m_state[5] += f;
     m_state[6] += g;
     m_state[7] += h;
-    secure_zero(w, sizeof(w));
+    detail::secure_zero_raw(w, sizeof(w));
 }
 
-void Sha512::update(const u8* data, usize len) noexcept {
-    if (!data || len == 0u) return;
+void Sha512::update(ByteRef data) noexcept {
+    if (data.empty()) return;
+    const usize len = data.size();
+    const u8* ptr = data.data();
     const u64 add = as<u64>(len);
     const u64 prev = m_total_lo;
     m_total_lo += add;
@@ -839,7 +883,7 @@ void Sha512::update(const u8* data, usize len) noexcept {
     usize offset = 0u;
     if (m_buf_len > 0u) {
         const usize take = (len < 128u - m_buf_len) ? len : (128u - m_buf_len);
-        copy_bytes(m_buf + m_buf_len, data, take);
+        copy_bytes(m_buf + m_buf_len, ptr, take);
         m_buf_len += take;
         offset += take;
         if (m_buf_len == 128u) {
@@ -848,12 +892,12 @@ void Sha512::update(const u8* data, usize len) noexcept {
         }
     }
     while (offset + 128u <= len) {
-        transform(data + offset);
+        transform(ptr + offset);
         offset += 128u;
     }
     if (offset < len) {
         const usize rem = len - offset;
-        copy_bytes(m_buf, data + offset, rem);
+        copy_bytes(m_buf, ptr + offset, rem);
         m_buf_len = rem;
     }
 }
@@ -881,18 +925,25 @@ void Sha512::finalize_truncated(u8* out, usize out_bytes) noexcept {
     }
 }
 
-void Sha512::finalize(u8* out) noexcept {
-    finalize_truncated(out, kDigestSize);
+void Sha512::finalize(StaticArray<u8, kDigestSize>& out) noexcept {
+    finalize_truncated(out.data(), kDigestSize);
     reset();
+}
+
+Error Sha512::finalize_into(MutByteRef out) noexcept {
+    if (out.size() < kDigestSize) return Error{ErrorCode::InvalidArgument};
+    finalize_truncated(out.data(), kDigestSize);
+    reset();
+    return Error::ok();
 }
 
 StaticArray<u8, Sha512::kDigestSize> Sha512::finalize() noexcept {
     StaticArray<u8, kDigestSize> out{};
-    finalize(out.data());
+    finalize(out);
     return out;
 }
 
-StaticArray<u8, Sha512::kDigestSize> Sha512::hash(ArrayRef<u8> data) noexcept {
+StaticArray<u8, Sha512::kDigestSize> Sha512::hash(ByteRef data) noexcept {
     Sha512 ctx;
     ctx.update(data);
     return ctx.finalize();
@@ -901,20 +952,27 @@ StaticArray<u8, Sha512::kDigestSize> Sha512::hash(ArrayRef<u8> data) noexcept {
 Sha384::Sha384() noexcept { reset(); }
 Sha384::~Sha384() noexcept = default;
 void Sha384::reset() noexcept { m_core.reset_with_iv(kSha384Iv); }
-void Sha384::update(const u8* data, usize len) noexcept { m_core.update(data, len); }
+void Sha384::update(ByteRef data) noexcept { m_core.update(data); }
 
-void Sha384::finalize(u8* out) noexcept {
-    m_core.finalize_truncated(out, kDigestSize);
+void Sha384::finalize(StaticArray<u8, kDigestSize>& out) noexcept {
+    m_core.finalize_truncated(out.data(), kDigestSize);
     reset();
+}
+
+Error Sha384::finalize_into(MutByteRef out) noexcept {
+    if (out.size() < kDigestSize) return Error{ErrorCode::InvalidArgument};
+    m_core.finalize_truncated(out.data(), kDigestSize);
+    reset();
+    return Error::ok();
 }
 
 StaticArray<u8, Sha384::kDigestSize> Sha384::finalize() noexcept {
     StaticArray<u8, kDigestSize> out{};
-    finalize(out.data());
+    finalize(out);
     return out;
 }
 
-StaticArray<u8, Sha384::kDigestSize> Sha384::hash(ArrayRef<u8> data) noexcept {
+StaticArray<u8, Sha384::kDigestSize> Sha384::hash(ByteRef data) noexcept {
     Sha384 ctx;
     ctx.update(data);
     return ctx.finalize();
@@ -987,10 +1045,24 @@ Digest& Digest::operator=(const Digest& other) noexcept {
     return *this;
 }
 
-Optional<Digest> Digest::create(StringRef alg_name) noexcept {
-    const auto alg = parse_digest_algorithm(alg_name);
-    if (!alg.has_value()) return {};
-    return Digest(*alg);
+Digest::Digest(Digest&& other) noexcept : m_alg(other.m_alg) {
+    copy_active_from(other);
+    other.reset();
+}
+
+Digest& Digest::operator=(Digest&& other) noexcept {
+    if (this != &other) {
+        destroy_active();
+        m_alg = other.m_alg;
+        copy_active_from(other);
+        other.reset();
+    }
+    return *this;
+}
+
+Result<Digest> Digest::create(StringRef alg_name) noexcept {
+    KEEL_TRY_ASSIGN(const DigestAlgorithm alg, parse_digest_algorithm(alg_name));
+    return Digest(alg);
 }
 
 void Digest::reset() noexcept {
@@ -1009,49 +1081,46 @@ void Digest::reset() noexcept {
     }
 }
 
-void Digest::update(const u8* data, usize len) noexcept {
+void Digest::update(ByteRef data) noexcept {
     switch (m_alg) {
-        case DigestAlgorithm::Md2: m_storage.md2.update(data, len); break;
-        case DigestAlgorithm::Md5: m_storage.md5.update(data, len); break;
-        case DigestAlgorithm::Sha1: m_storage.sha1.update(data, len); break;
-        case DigestAlgorithm::Sha224: m_storage.sha224.update(data, len); break;
-        case DigestAlgorithm::Sha256: m_storage.sha256.update(data, len); break;
-        case DigestAlgorithm::Sha384: m_storage.sha384.update(data, len); break;
-        case DigestAlgorithm::Sha512: m_storage.sha512.update(data, len); break;
-        case DigestAlgorithm::Sha3_224: m_storage.sha3_224.update(data, len); break;
-        case DigestAlgorithm::Sha3_256: m_storage.sha3_256.update(data, len); break;
-        case DigestAlgorithm::Sha3_384: m_storage.sha3_384.update(data, len); break;
-        case DigestAlgorithm::Sha3_512: m_storage.sha3_512.update(data, len); break;
+        case DigestAlgorithm::Md2: m_storage.md2.update(data); break;
+        case DigestAlgorithm::Md5: m_storage.md5.update(data); break;
+        case DigestAlgorithm::Sha1: m_storage.sha1.update(data); break;
+        case DigestAlgorithm::Sha224: m_storage.sha224.update(data); break;
+        case DigestAlgorithm::Sha256: m_storage.sha256.update(data); break;
+        case DigestAlgorithm::Sha384: m_storage.sha384.update(data); break;
+        case DigestAlgorithm::Sha512: m_storage.sha512.update(data); break;
+        case DigestAlgorithm::Sha3_224: m_storage.sha3_224.update(data); break;
+        case DigestAlgorithm::Sha3_256: m_storage.sha3_256.update(data); break;
+        case DigestAlgorithm::Sha3_384: m_storage.sha3_384.update(data); break;
+        case DigestAlgorithm::Sha3_512: m_storage.sha3_512.update(data); break;
     }
 }
 
-usize Digest::finalize(MutArrayRef<u8> out) noexcept {
-    const usize sz = output_size();
-    if (out.size() < sz) return 0u;
+Error Digest::finalize_into(MutByteRef out) noexcept {
     switch (m_alg) {
-        case DigestAlgorithm::Md2: m_storage.md2.finalize(out.data()); break;
-        case DigestAlgorithm::Md5: m_storage.md5.finalize(out.data()); break;
-        case DigestAlgorithm::Sha1: m_storage.sha1.finalize(out.data()); break;
-        case DigestAlgorithm::Sha224: m_storage.sha224.finalize(out.data()); break;
-        case DigestAlgorithm::Sha256: m_storage.sha256.finalize(out.data()); break;
-        case DigestAlgorithm::Sha384: m_storage.sha384.finalize(out.data()); break;
-        case DigestAlgorithm::Sha512: m_storage.sha512.finalize(out.data()); break;
-        case DigestAlgorithm::Sha3_224: m_storage.sha3_224.finalize(out.data()); break;
-        case DigestAlgorithm::Sha3_256: m_storage.sha3_256.finalize(out.data()); break;
-        case DigestAlgorithm::Sha3_384: m_storage.sha3_384.finalize(out.data()); break;
-        case DigestAlgorithm::Sha3_512: m_storage.sha3_512.finalize(out.data()); break;
+        case DigestAlgorithm::Md2: return m_storage.md2.finalize_into(out);
+        case DigestAlgorithm::Md5: return m_storage.md5.finalize_into(out);
+        case DigestAlgorithm::Sha1: return m_storage.sha1.finalize_into(out);
+        case DigestAlgorithm::Sha224: return m_storage.sha224.finalize_into(out);
+        case DigestAlgorithm::Sha256: return m_storage.sha256.finalize_into(out);
+        case DigestAlgorithm::Sha384: return m_storage.sha384.finalize_into(out);
+        case DigestAlgorithm::Sha512: return m_storage.sha512.finalize_into(out);
+        case DigestAlgorithm::Sha3_224: return m_storage.sha3_224.finalize_into(out);
+        case DigestAlgorithm::Sha3_256: return m_storage.sha3_256.finalize_into(out);
+        case DigestAlgorithm::Sha3_384: return m_storage.sha3_384.finalize_into(out);
+        case DigestAlgorithm::Sha3_512: return m_storage.sha3_512.finalize_into(out);
     }
-    return sz;
+    return Error{ErrorCode::InvalidArgument};
 }
 
 Array<u8> Digest::finalize(Allocator* alloc) {
-    Array<u8> out(alloc);
-    out.resize(output_size());
-    (void)finalize(out.as_mut_ref());
+    Array<u8> out(output_size(), u8{0u}, alloc);
+    (void)finalize_into(out.as_mut_ref());
     return out;
 }
 
-Array<u8> Digest::hash(DigestAlgorithm alg, ArrayRef<u8> data, Allocator* alloc) {
+Array<u8> Digest::hash(DigestAlgorithm alg, ByteRef data, Allocator* alloc) {
     Digest d(alg);
     d.update(data);
     return d.finalize(alloc);
