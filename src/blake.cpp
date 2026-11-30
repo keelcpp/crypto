@@ -218,6 +218,16 @@ Result<Blake2b> Blake2b::create(usize out_len, ByteRef key) noexcept {
     return ctx;
 }
 
+Blake2b Blake2b::clone() const noexcept {
+    Blake2b copy;
+    mem_copy(copy.m_h, m_h, sizeof(m_h));
+    mem_copy(copy.m_t, m_t, sizeof(m_t));
+    mem_copy(copy.m_buf, m_buf, sizeof(m_buf));
+    copy.m_buf_len = m_buf_len;
+    copy.m_out_len = m_out_len;
+    return copy;
+}
+
 Error Blake2b::init(usize out_len, ByteRef key) noexcept {
     if (out_len == 0u || out_len > kMaxDigestSize || key.size() > kMaxKeySize) {
         detail::secure_zero_raw(m_h, sizeof(m_h));
@@ -372,6 +382,16 @@ Result<Blake2s> Blake2s::create(usize out_len, ByteRef key) noexcept {
     Blake2s ctx;
     KEEL_TRY(ctx.init(out_len, key));
     return ctx;
+}
+
+Blake2s Blake2s::clone() const noexcept {
+    Blake2s copy;
+    mem_copy(copy.m_h, m_h, sizeof(m_h));
+    mem_copy(copy.m_t, m_t, sizeof(m_t));
+    mem_copy(copy.m_buf, m_buf, sizeof(m_buf));
+    copy.m_buf_len = m_buf_len;
+    copy.m_out_len = m_out_len;
+    return copy;
 }
 
 Error Blake2s::init(usize out_len, ByteRef key) noexcept {
@@ -554,6 +574,16 @@ Blake3 Blake3::derive_key(StringRef context) noexcept {
     secure_zero(ctx_key.as_mut_ref());
     detail::secure_zero_raw(kw, sizeof(kw));
     return h;
+}
+
+Blake3 Blake3::clone() const noexcept {
+    Blake3 copy;
+    mem_copy(copy.m_key_words, m_key_words, sizeof(m_key_words));
+    copy.m_chunk = m_chunk;
+    mem_copy(copy.m_cv_stack, m_cv_stack, sizeof(m_cv_stack));
+    copy.m_cv_stack_len = m_cv_stack_len;
+    copy.m_flags = m_flags;
+    return copy;
 }
 
 void Blake3::reset() noexcept {

@@ -27,6 +27,7 @@ public:
     Blake2b& operator=(Blake2b&& other) noexcept;
 
     [[nodiscard]] static Result<Blake2b> create(usize out_len = 64u, ByteRef key = {}) noexcept;
+    [[nodiscard]] Blake2b clone() const noexcept;
 
     // Returns ErrorCode::InvalidArgument if out_len not in [1, 64] or key.size() > 64.
     [[nodiscard]] Error init(usize out_len = 64u, ByteRef key = {}) noexcept;
@@ -43,6 +44,11 @@ public:
 
     [[nodiscard]] static Result<Array<u8>> hash(ByteRef data, usize out_len = 64u,
                                                 ByteRef key = {}, Allocator* alloc = nullptr);
+    [[nodiscard]] static Result<Array<u8>> hash(StringRef data, usize out_len = 64u,
+                                                ByteRef key = {}, Allocator* alloc = nullptr) {
+        return hash(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()), out_len, key,
+                    alloc);
+    }
 
 private:
     void compress(const u8 block[128], bool is_last) noexcept;
@@ -72,6 +78,7 @@ public:
     Blake2s& operator=(Blake2s&& other) noexcept;
 
     [[nodiscard]] static Result<Blake2s> create(usize out_len = 32u, ByteRef key = {}) noexcept;
+    [[nodiscard]] Blake2s clone() const noexcept;
 
     // Returns ErrorCode::InvalidArgument if out_len not in [1, 32] or key.size() > 32.
     [[nodiscard]] Error init(usize out_len = 32u, ByteRef key = {}) noexcept;
@@ -88,6 +95,11 @@ public:
 
     [[nodiscard]] static Result<Array<u8>> hash(ByteRef data, usize out_len = 32u,
                                                 ByteRef key = {}, Allocator* alloc = nullptr);
+    [[nodiscard]] static Result<Array<u8>> hash(StringRef data, usize out_len = 32u,
+                                                ByteRef key = {}, Allocator* alloc = nullptr) {
+        return hash(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()), out_len, key,
+                    alloc);
+    }
 
 private:
     void compress(const u8 block[64], bool is_last) noexcept;
@@ -120,6 +132,7 @@ public:
 
     [[nodiscard]] static Blake3 keyed(const StaticArray<u8, kKeySize>& key) noexcept;
     [[nodiscard]] static Blake3 derive_key(StringRef context) noexcept;
+    [[nodiscard]] Blake3 clone() const noexcept;
 
     void reset() noexcept;
     void update(ByteRef data) noexcept;
@@ -141,8 +154,18 @@ public:
     }
     [[nodiscard]] static StaticArray<u8, kDefaultDigestSize> keyed_hash(
         const StaticArray<u8, kKeySize>& key, ByteRef data) noexcept;
+    [[nodiscard]] static StaticArray<u8, kDefaultDigestSize> keyed_hash(
+        const StaticArray<u8, kKeySize>& key, StringRef data) noexcept {
+        return keyed_hash(key, ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
+    }
     [[nodiscard]] static Array<u8> derive(StringRef context, ByteRef key_material,
                                           usize out_len = 32u, Allocator* alloc = nullptr);
+    [[nodiscard]] static Array<u8> derive(StringRef context, StringRef key_material,
+                                          usize out_len = 32u, Allocator* alloc = nullptr) {
+        return derive(
+            context, ByteRef(reinterpret_cast<const u8*>(key_material.data()), key_material.size()),
+            out_len, alloc);
+    }
 
 private:
     struct ChunkState {
@@ -169,6 +192,15 @@ private:
 [[nodiscard]] StaticArray<u8, 32u> blake2b_256(ByteRef data) noexcept;
 [[nodiscard]] StaticArray<u8, 64u> blake2b_512(ByteRef data) noexcept;
 [[nodiscard]] StaticArray<u8, 32u> blake2s_256(ByteRef data) noexcept;
+[[nodiscard]] inline StaticArray<u8, 32u> blake2b_256(StringRef data) noexcept {
+    return blake2b_256(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
+}
+[[nodiscard]] inline StaticArray<u8, 64u> blake2b_512(StringRef data) noexcept {
+    return blake2b_512(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
+}
+[[nodiscard]] inline StaticArray<u8, 32u> blake2s_256(StringRef data) noexcept {
+    return blake2s_256(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
+}
 [[nodiscard]] inline StaticArray<u8, 32u> blake3(ByteRef data) noexcept { return Blake3::hash(data); }
 [[nodiscard]] inline StaticArray<u8, 32u> blake3(StringRef data) noexcept { return Blake3::hash(data); }
 

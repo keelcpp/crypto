@@ -1,5 +1,6 @@
 #include "keel/crypto/argon2.h"
 
+#include "keel/arena.h"
 #include "keel/crypto/blake.h"
 #include "keel/crypto/ct.h"
 #include "keel/memory.h"
@@ -186,8 +187,15 @@ u32 index_alpha(u32 pass, u32 slice, u32 index, u32 lane_length, u32 segment_len
 Result<Array<u8>> argon2(ByteRef password,
                          ByteRef salt,
                          const Argon2Params& params,
+                         Allocator* alloc) {
+    return argon2(password, salt, {}, {}, params, alloc);
+}
+
+Result<Array<u8>> argon2(ByteRef password,
+                         ByteRef salt,
                          ByteRef secret,
                          ByteRef associated_data,
+                         const Argon2Params& params,
                          Allocator* alloc) {
     if (params.parallelism == 0u || params.parallelism > 0x00FFFFFFu ||
         params.iterations == 0u || params.tag_len < 4u) {
@@ -237,8 +245,11 @@ Result<Array<u8>> argon2(ByteRef password,
         (void)b.finalize_into(MutByteRef(h0, 64u));
     }
 
-    // 2. Allocate memory_blocks 1024-byte blocks and fill first 2 blocks of each lane.
-    Array<Block> mem(as<usize>(memory_blocks), Block{}, alloc);
+    // 2. Allocate memory_blocks 1024-byte blocks on temporary workspace (not target `alloc`)
+    //    and fill first 2 blocks of each lane.
+    ArenaTemp scratch = get_scratch(alloc);
+    Allocator* mem_alloc = (as<usize>(memory_blocks) <= 256u) ? scratch.allocator() : default_allocator();
+    Array<Block> mem(as<usize>(memory_blocks), Block{}, mem_alloc);
     u8 seed_in[72];
     mem_copy(seed_in, h0, 64u);
     u8 raw_blk[kBlockBytes];

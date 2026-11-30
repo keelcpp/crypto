@@ -23,13 +23,18 @@ struct Argon2Params {
 };
 
 // RFC 9106 Argon2 (v1.3 — Argon2id / Argon2i / Argon2d).
-// Supports optional secret key `secret` and `associated_data`.
 // Returns ErrorCode::InvalidArgument on invalid parameters.
 [[nodiscard]] Result<Array<u8>> argon2(ByteRef password,
                                        ByteRef salt,
                                        const Argon2Params& params = {},
-                                       ByteRef secret = {},
-                                       ByteRef associated_data = {},
+                                       Allocator* alloc = nullptr);
+
+// Full RFC 9106 Argon2 overload with optional secret key `secret` and `associated_data`.
+[[nodiscard]] Result<Array<u8>> argon2(ByteRef password,
+                                       ByteRef salt,
+                                       ByteRef secret,
+                                       ByteRef associated_data,
+                                       const Argon2Params& params = {},
                                        Allocator* alloc = nullptr);
 
 [[nodiscard]] inline Result<Array<u8>> argon2id(ByteRef password,
@@ -45,7 +50,7 @@ struct Argon2Params {
     p.iterations = iterations;
     p.parallelism = parallelism;
     p.tag_len = tag_len;
-    return argon2(password, salt, p, {}, {}, alloc);
+    return argon2(password, salt, {}, {}, p, alloc);
 }
 
 } // namespace keel::crypto

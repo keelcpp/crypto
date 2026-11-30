@@ -148,6 +148,9 @@ public:
     }
     void squeeze(MutByteRef out) noexcept { m_sponge.squeeze(out); }
     [[nodiscard]] static Array<u8> xof(ByteRef data, usize out_len, Allocator* alloc = nullptr);
+    [[nodiscard]] static Array<u8> xof(StringRef data, usize out_len, Allocator* alloc = nullptr) {
+        return xof(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()), out_len, alloc);
+    }
 
 private:
     detail::KeccakSponge m_sponge;
@@ -165,6 +168,9 @@ public:
     }
     void squeeze(MutByteRef out) noexcept { m_sponge.squeeze(out); }
     [[nodiscard]] static Array<u8> xof(ByteRef data, usize out_len, Allocator* alloc = nullptr);
+    [[nodiscard]] static Array<u8> xof(StringRef data, usize out_len, Allocator* alloc = nullptr) {
+        return xof(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()), out_len, alloc);
+    }
 
 private:
     detail::KeccakSponge m_sponge;
@@ -184,6 +190,12 @@ private:
     return Shake128::xof(data, out_len, alloc);
 }
 [[nodiscard]] inline Array<u8> shake256(ByteRef data, usize out_len, Allocator* alloc = nullptr) {
+    return Shake256::xof(data, out_len, alloc);
+}
+[[nodiscard]] inline Array<u8> shake128(StringRef data, usize out_len, Allocator* alloc = nullptr) {
+    return Shake128::xof(data, out_len, alloc);
+}
+[[nodiscard]] inline Array<u8> shake256(StringRef data, usize out_len, Allocator* alloc = nullptr) {
     return Shake256::xof(data, out_len, alloc);
 }
 

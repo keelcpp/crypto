@@ -23,6 +23,7 @@ public:
 
     [[nodiscard]] DigestAlgorithm algorithm() const noexcept { return m_alg; }
     [[nodiscard]] usize output_size() const noexcept { return digest_output_size(m_alg); }
+    [[nodiscard]] Hmac clone() const noexcept;
 
     // Reset streaming state while retaining the prepared key.
     void reset() noexcept;
@@ -38,10 +39,20 @@ public:
 
     [[nodiscard]] static Array<u8> compute(
         DigestAlgorithm alg, ByteRef key, ByteRef data, Allocator* alloc = nullptr);
+    [[nodiscard]] static Array<u8> compute(
+        DigestAlgorithm alg, ByteRef key, StringRef data, Allocator* alloc = nullptr) {
+        return compute(alg, key, ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()),
+                       alloc);
+    }
 
     // Constant-time MAC verification. Returns ErrorCode::VerificationFailed on mismatch.
     [[nodiscard]] static Error verify(
         DigestAlgorithm alg, ByteRef key, ByteRef data, ByteRef expected_tag) noexcept;
+    [[nodiscard]] static Error verify(
+        DigestAlgorithm alg, ByteRef key, StringRef data, ByteRef expected_tag) noexcept {
+        return verify(alg, key, ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()),
+                      expected_tag);
+    }
 
 private:
     DigestAlgorithm m_alg;

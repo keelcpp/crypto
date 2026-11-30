@@ -237,12 +237,15 @@ void test_hmac_rfc4231() {
     bad_tag[0] ^= 1u;
     check_true("HMAC verify bad", Hmac::verify(DigestAlgorithm::Sha256, k6.as_ref(), d6_bytes, bad_tag.as_ref()).code == ErrorCode::VerificationFailed);
 
-    // Move semantics preserve keyed streaming state
+    // Move & clone semantics preserve keyed streaming state
     Hmac hm1(DigestAlgorithm::Sha256, k6.as_ref());
     hm1.update(d6_bytes.slice(0u, 10u));
+    Hmac hm_fork = hm1.clone();
     Hmac hm2 = keel::move(hm1);
     hm2.update(d6_bytes.slice(10u));
+    hm_fork.update(d6_bytes.slice(10u));
     check_true("HMAC move ok", ct_equal(hm2.finalize().as_ref(), expected_tag.as_ref()));
+    check_true("HMAC clone ok", ct_equal(hm_fork.finalize().as_ref(), expected_tag.as_ref()));
 }
 
 void test_kdf_rfcs() {
@@ -860,11 +863,12 @@ void test_blake_family() {
     // RFC 7693 Appendix A (BLAKE2b-512 "abc") & Appendix B (BLAKE2s-256 "abc")
     const StringRef abc = "abc";
     const ByteRef abc_b(reinterpret_cast<const u8*>(abc.data()), abc.size());
-    check_eq_str("BLAKE2b-512 abc", to_hex(blake2b_512(abc_b).as_ref()).as_ref(),
+    check_eq_str("BLAKE2b-512 abc", to_hex(blake2b_512(abc).as_ref()).as_ref(),
                  "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d1"
                  "7d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923");
-    check_eq_str("BLAKE2s-256 abc", to_hex(blake2s_256(abc_b).as_ref()).as_ref(),
+    check_eq_str("BLAKE2s-256 abc", to_hex(blake2s_256(abc).as_ref()).as_ref(),
                  "508c5e8c327c14e2e1a72ba34eeb452f37458b209ed63a294d999b4c86675982");
+    (void)abc_b;
 
     // BLAKE3 official test vectors (input = 0,1,2,... mod 251)
     auto make_b3_input = [](usize len) {
@@ -962,7 +966,7 @@ void test_argon2_rfc9106() {
     params.tag_len = 32u;
 
     params.type = Argon2Type::Argon2d;
-    auto td = argon2(pw.as_ref(), salt.as_ref(), params, secret.as_ref(), ad.as_ref());
+    auto td = argon2(pw.as_ref(), salt.as_ref(), secret.as_ref(), ad.as_ref(), params);
     check_true("RFC9106 Argon2d ok", td.is_ok());
     if (td.is_ok()) {
         check_eq_str("RFC9106 Argon2d", to_hex(td.value().as_ref()).as_ref(),
@@ -970,7 +974,7 @@ void test_argon2_rfc9106() {
     }
 
     params.type = Argon2Type::Argon2i;
-    auto ti = argon2(pw.as_ref(), salt.as_ref(), params, secret.as_ref(), ad.as_ref());
+    auto ti = argon2(pw.as_ref(), salt.as_ref(), secret.as_ref(), ad.as_ref(), params);
     check_true("RFC9106 Argon2i ok", ti.is_ok());
     if (ti.is_ok()) {
         check_eq_str("RFC9106 Argon2i", to_hex(ti.value().as_ref()).as_ref(),
@@ -978,7 +982,7 @@ void test_argon2_rfc9106() {
     }
 
     params.type = Argon2Type::Argon2id;
-    auto tid = argon2(pw.as_ref(), salt.as_ref(), params, secret.as_ref(), ad.as_ref());
+    auto tid = argon2(pw.as_ref(), salt.as_ref(), secret.as_ref(), ad.as_ref(), params);
     check_true("RFC9106 Argon2id ok", tid.is_ok());
     if (tid.is_ok()) {
         check_eq_str("RFC9106 Argon2id", to_hex(tid.value().as_ref()).as_ref(),
@@ -1280,7 +1284,7 @@ int main(int argc, char** argv) {
         ap.iterations = as<u32>(t.value());
         ap.parallelism = as<u32>(p.value());
         ap.tag_len = as<u32>(tlen.value());
-        auto tag = argon2(pw.value().as_ref(), salt.value().as_ref(), ap, sec.value().as_ref(), ad.value().as_ref());
+        auto tag = argon2(pw.value().as_ref(), salt.value().as_ref(), sec.value().as_ref(), ad.value().as_ref(), ap);
         if (!tag.is_ok()) return 3;
         const String line = format("{}\n", to_hex(tag.value().as_ref()));
         stdout_write(line.as_ref());

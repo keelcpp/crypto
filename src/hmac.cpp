@@ -59,6 +59,15 @@ Hmac& Hmac::operator=(Hmac&& other) noexcept {
     return *this;
 }
 
+Hmac Hmac::clone() const noexcept {
+    Hmac copy(m_alg, ByteRef{});
+    copy.m_block_size = m_block_size;
+    mem_copy(copy.m_ipad, m_ipad, sizeof(m_ipad));
+    mem_copy(copy.m_opad, m_opad, sizeof(m_opad));
+    copy.m_inner = m_inner;
+    return copy;
+}
+
 void Hmac::reset() noexcept {
     m_inner.reset();
     m_inner.update(ByteRef(m_ipad, m_block_size));
