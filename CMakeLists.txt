@@ -18,7 +18,7 @@ if(NOT TARGET keel::keel)
     FetchContent_Declare(
         keel
         GIT_REPOSITORY https://github.com/keelcpp/keel.git
-        GIT_TAG        88be20a220cc77d29546d46054f70377ac2e0713
+        GIT_TAG        9e165f4b9004d8b46dd15a683b9b7d192bcc7843
     )
     FetchContent_MakeAvailable(keel)
 endif()
@@ -55,7 +55,7 @@ target_include_directories(keel_crypto PUBLIC
 )
 
 if(MSVC)
-    target_compile_options(keel_crypto PRIVATE /W4 /utf-8 /MP)
+    target_compile_options(keel_crypto PRIVATE /W4 /utf-8 $<$<CXX_COMPILER_ID:MSVC>:/MP>)
     if(KEEL_CRYPTO_NO_EXCEPTIONS_RTTI)
         string(REGEX REPLACE "/EH[a-z]+" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
         string(REGEX REPLACE "/GR" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
@@ -117,7 +117,7 @@ if(KEEL_CRYPTO_BUILD_TESTS)
     add_executable(test_crypto tests/test_crypto.cpp)
     target_link_libraries(test_crypto PRIVATE keel::crypto)
     if(MSVC)
-        target_compile_options(test_crypto PRIVATE /W4 /utf-8 /MP)
+        target_compile_options(test_crypto PRIVATE /W4 /utf-8 $<$<CXX_COMPILER_ID:MSVC>:/MP>)
     else()
         target_compile_options(test_crypto PRIVATE -Wall -Wextra -Wpedantic)
     endif()
