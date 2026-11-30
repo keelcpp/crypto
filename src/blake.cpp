@@ -170,7 +170,7 @@ B3Output b3_parent_output(const u32 left_cv[8], const u32 right_cv[8],
 // BLAKE2b
 // ---------------------------------------------------------------------------
 Blake2b::Blake2b() noexcept {
-    (void)init(64u);
+    KEEL_ASSERT(init(64u).is_ok());
 }
 
 Blake2b::~Blake2b() noexcept {
@@ -315,7 +315,7 @@ Error Blake2b::finalize_into(MutByteRef out) noexcept {
     for (usize i = 0u; i < 8u; ++i) store_le64(full + i * 8u, m_h[i]);
     mem_copy(out.data(), full, m_out_len);
     detail::secure_zero_raw(full, sizeof(full));
-    (void)init(m_out_len);
+    KEEL_ASSERT(init(m_out_len).is_ok());
     return Error::ok();
 }
 
@@ -336,7 +336,7 @@ Result<Array<u8>> Blake2b::hash(ByteRef data, usize out_len, ByteRef key, Alloca
 // BLAKE2s
 // ---------------------------------------------------------------------------
 Blake2s::Blake2s() noexcept {
-    (void)init(32u);
+    KEEL_ASSERT(init(32u).is_ok());
 }
 
 Blake2s::~Blake2s() noexcept {
@@ -481,7 +481,7 @@ Error Blake2s::finalize_into(MutByteRef out) noexcept {
     for (usize i = 0u; i < 8u; ++i) store_le32(full + i * 4u, m_h[i]);
     mem_copy(out.data(), full, m_out_len);
     detail::secure_zero_raw(full, sizeof(full));
-    (void)init(m_out_len);
+    KEEL_ASSERT(init(m_out_len).is_ok());
     return Error::ok();
 }
 
@@ -657,7 +657,7 @@ void Blake3::update(ByteRef data) noexcept {
     }
 }
 
-void Blake3::finalize_into(MutByteRef out, u64 seek) const noexcept {
+void Blake3::finalize_into(u64 seek, MutByteRef out) const noexcept {
     if (out.empty()) return;
     u8 padded[64] = {};
     if (m_chunk.buf_len > 0u) mem_copy(padded, m_chunk.buf, m_chunk.buf_len);
@@ -683,7 +683,7 @@ void Blake3::finalize_into(MutByteRef out, u64 seek) const noexcept {
 }
 
 void Blake3::finalize(StaticArray<u8, kDefaultDigestSize>& out) const noexcept {
-    finalize_into(out.as_mut_ref(), 0u);
+    finalize_into(0u, out.as_mut_ref());
 }
 
 StaticArray<u8, Blake3::kDefaultDigestSize> Blake3::finalize() const noexcept {
@@ -694,7 +694,7 @@ StaticArray<u8, Blake3::kDefaultDigestSize> Blake3::finalize() const noexcept {
 
 Array<u8> Blake3::finalize_xof(usize out_len, u64 seek, Allocator* alloc) const {
     Array<u8> out(out_len, u8{0u}, alloc);
-    finalize_into(out.as_mut_ref(), seek);
+    finalize_into(seek, out.as_mut_ref());
     return out;
 }
 
@@ -721,9 +721,9 @@ Array<u8> Blake3::derive(StringRef context, ByteRef key_material,
 StaticArray<u8, 32u> blake2b_256(ByteRef data) noexcept {
     StaticArray<u8, 32u> out{};
     Blake2b ctx;
-    (void)ctx.init(32u);
+    KEEL_ASSERT(ctx.init(32u).is_ok());
     ctx.update(data);
-    (void)ctx.finalize_into(out.as_mut_ref());
+    KEEL_ASSERT(ctx.finalize_into(out.as_mut_ref()).is_ok());
     return out;
 }
 
@@ -731,7 +731,7 @@ StaticArray<u8, 64u> blake2b_512(ByteRef data) noexcept {
     StaticArray<u8, 64u> out{};
     Blake2b ctx;
     ctx.update(data);
-    (void)ctx.finalize_into(out.as_mut_ref());
+    KEEL_ASSERT(ctx.finalize_into(out.as_mut_ref()).is_ok());
     return out;
 }
 
@@ -739,7 +739,7 @@ StaticArray<u8, 32u> blake2s_256(ByteRef data) noexcept {
     StaticArray<u8, 32u> out{};
     Blake2s ctx;
     ctx.update(data);
-    (void)ctx.finalize_into(out.as_mut_ref());
+    KEEL_ASSERT(ctx.finalize_into(out.as_mut_ref()).is_ok());
     return out;
 }
 

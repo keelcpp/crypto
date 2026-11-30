@@ -12,7 +12,7 @@ Hmac::Hmac(DigestAlgorithm alg, ByteRef key) noexcept
     if (key.size() > m_block_size) {
         Digest kd(alg);
         kd.update(key);
-        (void)kd.finalize_into(MutByteRef(key_block, m_block_size));
+        KEEL_ASSERT(kd.finalize_into(MutByteRef(key_block, m_block_size)).is_ok());
     } else {
         for (usize i = 0u; i < key.size(); ++i) {
             key_block[i] = key[i];
@@ -94,7 +94,7 @@ Error Hmac::finalize_into(MutByteRef out) noexcept {
 
 Array<u8> Hmac::finalize(Allocator* alloc) {
     Array<u8> out(output_size(), u8{0u}, alloc);
-    (void)finalize_into(out.as_mut_ref());
+    KEEL_ASSERT(finalize_into(out.as_mut_ref()).is_ok());
     return out;
 }
 
@@ -110,7 +110,7 @@ Error Hmac::verify(DigestAlgorithm alg, ByteRef key, ByteRef data, ByteRef expec
     u8 computed[kMaxDigestSize];
     Hmac h(alg, key);
     h.update(data);
-    (void)h.finalize_into(MutByteRef(computed, sz));
+    KEEL_ASSERT(h.finalize_into(MutByteRef(computed, sz)).is_ok());
     const bool ok = ct_equal(ByteRef(computed, sz), expected_tag);
     detail::secure_zero_raw(computed, sizeof(computed));
     return ok ? Error::ok() : Error{ErrorCode::VerificationFailed};

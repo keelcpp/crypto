@@ -1116,7 +1116,7 @@ Error Digest::finalize_into(MutByteRef out) noexcept {
 
 Array<u8> Digest::finalize(Allocator* alloc) {
     Array<u8> out(output_size(), u8{0u}, alloc);
-    (void)finalize_into(out.as_mut_ref());
+    KEEL_ASSERT(finalize_into(out.as_mut_ref()).is_ok());
     return out;
 }
 

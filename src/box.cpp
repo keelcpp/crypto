@@ -1,5 +1,6 @@
 #include "keel/crypto/box.h"
 
+#include "keel/arena.h"
 #include "keel/crypto/chacha20.h"
 #include "keel/crypto/ct.h"
 #include "keel/crypto/curve25519.h"
@@ -23,8 +24,9 @@ Error derive_sealed_box_keys(const StaticArray<u8, 32u>& ephem_pub,
     mem_copy(salt + 32u, recipient_pub.data(), 32u);
     const ByteRef info_ref(reinterpret_cast<const u8*>(kSealedBoxInfo.data()),
                            kSealedBoxInfo.size());
+    ArenaTemp scratch = get_scratch();
     auto okm = hkdf(DigestAlgorithm::Sha256, ByteRef(salt, 64u),
-                    shared.as_ref(), info_ref, 56u);
+                    shared.as_ref(), info_ref, 56u, scratch.allocator());
     detail::secure_zero_raw(salt, sizeof(salt));
     if (!okm.is_ok()) return okm.error();
 

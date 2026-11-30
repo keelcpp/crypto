@@ -1,5 +1,6 @@
 #include "keel/crypto/kdf.h"
 
+#include "keel/arena.h"
 #include "keel/crypto/ct.h"
 #include "keel/crypto/hmac.h"
 
@@ -39,7 +40,7 @@ Result<Array<u8>> hkdf_expand(
         }
         const u8 ctr = as<u8>(i);
         mac.update(ByteRef(&ctr, 1u));
-        (void)mac.finalize_into(MutByteRef(t_prev, hash_len));
+        KEEL_ASSERT(mac.finalize_into(MutByteRef(t_prev, hash_len)).is_ok());
         t_len = hash_len;
 
         const usize need = out_len - okm.size();
@@ -60,7 +61,8 @@ Result<Array<u8>> hkdf(
     ByteRef info,
     usize out_len,
     Allocator* alloc) {
-    Array<u8> prk = hkdf_extract(alg, salt, ikm, alloc);
+    ArenaTemp scratch = get_scratch(alloc);
+    Array<u8> prk = hkdf_extract(alg, salt, ikm, scratch.allocator());
     auto out = hkdf_expand(alg, prk.as_ref(), info, out_len, alloc);
     secure_zero(prk.as_mut_ref());
     return out;
@@ -98,7 +100,7 @@ Result<Array<u8>> pbkdf2_hmac(
         mac.reset();
         if (!salt.empty()) mac.update(salt);
         mac.update(ByteRef(idx_be, 4u));
-        (void)mac.finalize_into(MutByteRef(u_buf, hash_len));
+        KEEL_ASSERT(mac.finalize_into(MutByteRef(u_buf, hash_len)).is_ok());
 
         for (usize j = 0u; j < hash_len; ++j) {
             t_buf[j] = u_buf[j];
@@ -107,7 +109,7 @@ Result<Array<u8>> pbkdf2_hmac(
         for (u32 it = 1u; it < iterations; ++it) {
             mac.reset();
             mac.update(ByteRef(u_buf, hash_len));
-            (void)mac.finalize_into(MutByteRef(u_buf, hash_len));
+            KEEL_ASSERT(mac.finalize_into(MutByteRef(u_buf, hash_len)).is_ok());
             for (usize j = 0u; j < hash_len; ++j) {
                 t_buf[j] = as<u8>(t_buf[j] ^ u_buf[j]);
             }

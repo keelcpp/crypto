@@ -111,10 +111,10 @@ void blake2b_long(u8* out, usize out_len, ByteRef in) noexcept {
     store_le32(len_le, as<u32>(out_len));
     if (out_len <= 64u) {
         Blake2b b;
-        (void)b.init(out_len);
+        KEEL_ASSERT(b.init(out_len).is_ok());
         b.update(ByteRef(len_le, 4u));
         b.update(in);
-        (void)b.finalize_into(MutByteRef(out, out_len));
+        KEEL_ASSERT(b.finalize_into(MutByteRef(out, out_len)).is_ok());
         return;
     }
 
@@ -123,7 +123,7 @@ void blake2b_long(u8* out, usize out_len, ByteRef in) noexcept {
         Blake2b b;
         b.update(ByteRef(len_le, 4u));
         b.update(in);
-        (void)b.finalize_into(MutByteRef(v_buf, 64u));
+        KEEL_ASSERT(b.finalize_into(MutByteRef(v_buf, 64u)).is_ok());
     }
     mem_copy(out, v_buf, 32u);
     usize written = 32u;
@@ -132,16 +132,16 @@ void blake2b_long(u8* out, usize out_len, ByteRef in) noexcept {
     while (rem > 64u) {
         Blake2b b;
         b.update(ByteRef(v_buf, 64u));
-        (void)b.finalize_into(MutByteRef(v_buf, 64u));
+        KEEL_ASSERT(b.finalize_into(MutByteRef(v_buf, 64u)).is_ok());
         mem_copy(out + written, v_buf, 32u);
         written += 32u;
         rem -= 32u;
     }
 
     Blake2b b;
-    (void)b.init(rem);
+    KEEL_ASSERT(b.init(rem).is_ok());
     b.update(ByteRef(v_buf, 64u));
-    (void)b.finalize_into(MutByteRef(out + written, rem));
+    KEEL_ASSERT(b.finalize_into(MutByteRef(out + written, rem)).is_ok());
     detail::secure_zero_raw(v_buf, sizeof(v_buf));
 }
 
@@ -242,7 +242,7 @@ Result<Array<u8>> argon2(ByteRef password,
         if (!secret.empty()) b.update(secret);
         feed32(as<u32>(associated_data.size()));
         if (!associated_data.empty()) b.update(associated_data);
-        (void)b.finalize_into(MutByteRef(h0, 64u));
+        KEEL_ASSERT(b.finalize_into(MutByteRef(h0, 64u)).is_ok());
     }
 
     // 2. Allocate memory_blocks 1024-byte blocks on temporary workspace (not target `alloc`)

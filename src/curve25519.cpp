@@ -495,7 +495,7 @@ void x25519_public_key(const StaticArray<u8, kX25519KeySize>& private_key,
                        StaticArray<u8, kX25519KeySize>& public_out) noexcept {
     StaticArray<u8, kX25519KeySize> base{};
     base[0] = 9u;
-    (void)x25519(private_key, base, public_out);
+    KEEL_ASSERT(x25519(private_key, base, public_out).is_ok());
 }
 
 StaticArray<u8, kX25519KeySize> x25519_public_key(

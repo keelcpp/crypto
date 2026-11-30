@@ -140,9 +140,10 @@ public:
         update(ByteRef(reinterpret_cast<const u8*>(data.data()), data.size()));
     }
 
-    // Writes `out.size()` XOF bytes starting at byte offset `seek` (default 0).
+    // Writes `out.size()` XOF bytes starting at byte offset `seek` (or 0).
     // Does not mutate state, so finalize may be called multiple times.
-    void finalize_into(MutByteRef out, u64 seek = 0u) const noexcept;
+    void finalize_into(u64 seek, MutByteRef out) const noexcept;
+    void finalize_into(MutByteRef out) const noexcept { finalize_into(0u, out); }
     void finalize(StaticArray<u8, kDefaultDigestSize>& out) const noexcept;
     [[nodiscard]] StaticArray<u8, kDefaultDigestSize> finalize() const noexcept;
     [[nodiscard]] Array<u8> finalize_xof(usize out_len, u64 seek = 0u,
