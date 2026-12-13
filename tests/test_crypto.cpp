@@ -868,7 +868,7 @@ void test_blake_family() {
                  "7d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923");
     check_eq_str("BLAKE2s-256 abc", to_hex(blake2s_256(abc).as_ref()).as_ref(),
                  "508c5e8c327c14e2e1a72ba34eeb452f37458b209ed63a294d999b4c86675982");
-    (void)abc_b;
+    keel::unused(abc_b);
 
     // BLAKE3 official test vectors (input = 0,1,2,... mod 251)
     auto make_b3_input = [](usize len) {
