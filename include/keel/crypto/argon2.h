@@ -44,12 +44,13 @@ struct Argon2Params {
                                                 u32 parallelism = 1u,
                                                 u32 tag_len = 32u,
                                                 Allocator* alloc = nullptr) {
-    Argon2Params p{};
-    p.type = Argon2Type::Argon2id;
-    p.memory_kib = memory_kib;
-    p.iterations = iterations;
-    p.parallelism = parallelism;
-    p.tag_len = tag_len;
+    const Argon2Params p{
+        .type = Argon2Type::Argon2id,
+        .memory_kib = memory_kib,
+        .iterations = iterations,
+        .parallelism = parallelism,
+        .tag_len = tag_len,
+    };
     return argon2(password, salt, {}, {}, p, alloc);
 }
 

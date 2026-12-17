@@ -959,13 +959,14 @@ void test_argon2_rfc9106() {
     Array<u8> secret(8u, u8{0x03u});
     Array<u8> ad(12u, u8{0x04u});
 
-    Argon2Params params{};
-    params.memory_kib = 32u;
-    params.iterations = 3u;
-    params.parallelism = 4u;
-    params.tag_len = 32u;
+    Argon2Params params{
+        .type = Argon2Type::Argon2d,
+        .memory_kib = 32u,
+        .iterations = 3u,
+        .parallelism = 4u,
+        .tag_len = 32u,
+    };
 
-    params.type = Argon2Type::Argon2d;
     auto td = argon2(pw.as_ref(), salt.as_ref(), secret.as_ref(), ad.as_ref(), params);
     check_true("RFC9106 Argon2d ok", td.is_ok());
     if (td.is_ok()) {
@@ -1050,7 +1051,7 @@ void test_random_and_boxes() {
     const ByteRef pt(reinterpret_cast<const u8*>(pt_s.data()), pt_s.size());
     const ByteRef aad(reinterpret_cast<const u8*>(aad_s.data()), aad_s.size());
     auto s1 = secret_box_seal(r1, pt, aad);
-    auto s2 = secret_box_seal(r1, pt, aad);
+    auto s2 = secret_box_seal(r1, pt, aad); //-V656
     check_true("SecretBox seal ok", s1.is_ok() && s2.is_ok());
     if (s1.is_ok() && s2.is_ok()) {
         check_true("SecretBox randomized nonce", !ct_equal(s1.value().as_ref(), s2.value().as_ref()));

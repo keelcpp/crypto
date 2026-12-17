@@ -372,13 +372,14 @@ bool ge_unpack_neg(GePoint& out, const u8 in[32]) noexcept {
 void sc_mod_l(u8 r[32], i64 x[64]) noexcept {
     for (usize i = 63u; i >= 32u; --i) {
         i64 carry = 0;
-        const usize k = i - 12u;
-        for (usize j = i - 32u; j < k; ++j) {
-            x[j] += carry - 16 * x[i] * as<i64>(kOrderL[j - (i - 32u)]);
+        const usize base = i - 32u;
+        for (usize m = 0u; m < 20u; ++m) {
+            const usize j = base + m;
+            x[j] += carry - 16 * x[i] * as<i64>(kOrderL[m]);
             carry = (x[j] + 128) >> 8;
             x[j] -= carry * 256;
         }
-        x[k] += carry;
+        x[base + 20u] += carry;
         x[i] = 0;
     }
 
