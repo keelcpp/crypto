@@ -1349,6 +1349,93 @@ int main(int argc, char** argv) {
     test_ed25519_rfc8032();
     test_random_and_boxes();
 
+    // Hardware AES-GCM & reusable zero-alloc in-place AesGcm tests.
+    {
+        const String hw_msg = format("AES hw={} GHASH hw={}\n",
+                                     aes_hw_accelerated() ? "yes" : "no",
+                                     ghash_hw_accelerated() ? "yes" : "no");
+        stdout_write(hw_msg.as_ref());
+
+        const auto key = hex_fixed<32>("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+        const auto nonce = hex_fixed<12>("a0a1a2a3a4a5a6a7a8a9aaab");
+        const StringRef aad_s = "tls13-aad-hdr";
+        const ByteRef aad(reinterpret_cast<const u8*>(aad_s.data()), aad_s.size());
+
+        Array<u8> orig(513u, u8{0u});
+        for (usize i = 0u; i < orig.size(); ++i) orig[i] = as<u8>((i * 37u + 11u) & 0xFFu);
+        Array<u8> work = orig.clone();
+
+        auto gcm_r = AesGcm::create(key.as_ref());
+        check_true("AesGcm::create ok", gcm_r.is_ok());
+        if (gcm_r.is_ok()) {
+            const AesGcm& gcm = gcm_r.value();
+            StaticArray<u8, kAesGcmTagSize> tag{};
+            // In-place encrypt (plaintext == ciphertext alias).
+            check_true("AesGcm in-place enc ok",
+                       gcm.encrypt(nonce.as_ref(), aad, work.as_ref(), work.as_mut_ref(), tag).is_ok());
+            // Verify tag matches one-shot helper.
+            Array<u8> ref_ct(orig.size(), u8{0u});
+            StaticArray<u8, kAesGcmTagSize> ref_tag{};
+            check_true("aes_gcm_encrypt match ok",
+                       aes_gcm_encrypt(key.as_ref(), nonce.as_ref(), aad, orig.as_ref(), ref_ct.as_mut_ref(), ref_tag).is_ok());
+            check_true("AesGcm ct match", ct_equal(work.as_ref(), ref_ct.as_ref()));
+            check_true("AesGcm tag match", ct_equal(tag.as_ref(), ref_tag.as_ref()));
+            // In-place decrypt.
+            check_true("AesGcm in-place dec ok",
+                       gcm.decrypt(nonce.as_ref(), aad, work.as_ref(), tag, work.as_mut_ref()).is_ok());
+            check_true("AesGcm pt match", ct_equal(work.as_ref(), orig.as_ref()));
+            // Tampered tag must fail and wipe output.
+            tag[0] = as<u8>(tag[0] ^ 0x01u);
+            check_true("AesGcm tamper rejected",
+                       gcm.decrypt(nonce.as_ref(), aad, ref_ct.as_ref(), tag, work.as_mut_ref()).code == ErrorCode::VerificationFailed);
+            check_true("AesGcm wipe on fail", work[0] == 0u && work[100] == 0u);
+        }
+    }
+
+    // NIST P-256 (secp256r1) ECDH, invalid-curve rejection, and RFC 6979 ECDSA.
+    {
+        // RFC 5903 / NIST P-256 known-answer base point check via keypair generation + ECDH symmetry.
+        auto kp_a_r = generate_p256_keypair();
+        auto kp_b_r = generate_p256_keypair();
+        check_true("P-256 keygen ok", kp_a_r.is_ok() && kp_b_r.is_ok());
+        if (kp_a_r.is_ok() && kp_b_r.is_ok()) {
+            const auto& a = kp_a_r.value();
+            const auto& b = kp_b_r.value();
+            StaticArray<u8, kP256ScalarSize> ss_ab{};
+            StaticArray<u8, kP256ScalarSize> ss_ba{};
+            check_true("P-256 ECDH a->b ok", p256_ecdh(a.secret_key, b.public_key.as_ref(), ss_ab).is_ok());
+            check_true("P-256 ECDH b->a ok", p256_ecdh(b.secret_key, a.public_key.as_ref(), ss_ba).is_ok());
+            check_true("P-256 ECDH symmetry", ct_equal(ss_ab.as_ref(), ss_ba.as_ref()));
+
+            // Invalid curve point (corrupt Y) must be rejected.
+            auto bad_pub = b.public_key;
+            bad_pub[64] = as<u8>(bad_pub[64] ^ 0x01u);
+            check_true("P-256 invalid curve rejected",
+                       p256_ecdh(a.secret_key, bad_pub.as_ref(), ss_ab).is_err());
+
+            // Deterministic RFC 6979 ECDSA sign + verify.
+            const auto msg_hash = sha256(StringRef("keel::bare TLS 1.3 P-256 test"));
+            StaticArray<u8, kP256SignatureSize> sig1{};
+            StaticArray<u8, kP256SignatureSize> sig2{};
+            check_true("P-256 sign1 ok", p256_ecdsa_sign(a.secret_key, msg_hash.as_ref(), sig1).is_ok());
+            check_true("P-256 sign2 ok", p256_ecdsa_sign(a.secret_key, msg_hash.as_ref(), sig2).is_ok());
+            check_true("P-256 RFC6979 deterministic", ct_equal(sig1.as_ref(), sig2.as_ref()));
+            check_true("P-256 verify ok", p256_ecdsa_verify(a.public_key.as_ref(), msg_hash.as_ref(), sig1).is_ok());
+            check_true("P-256 verify wrong key fails", p256_ecdsa_verify(b.public_key.as_ref(), msg_hash.as_ref(), sig1).is_err());
+            sig1[63] = as<u8>(sig1[63] ^ 0x01u);
+            check_true("P-256 verify tampered fails", p256_ecdsa_verify(a.public_key.as_ref(), msg_hash.as_ref(), sig1).is_err());
+        }
+
+        // Fixed CAVP vector (d = 1 -> Q = G).
+        StaticArray<u8, 32> d1{};
+        d1[31] = 1u;
+        StaticArray<u8, 65> pub_g{};
+        check_true("P-256 d=1 pub ok", p256_public_key(d1, pub_g).is_ok());
+        check_eq_str("P-256 G uncompressed", to_hex(pub_g.as_ref()).as_ref(),
+                     "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"
+                     "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5");
+    }
+
     if (g_failures == 0) {
         stdout_write("ALL keel_crypto tests PASSED.\n");
         return 0;

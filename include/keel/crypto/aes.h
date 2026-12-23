@@ -16,6 +16,11 @@ inline constexpr usize kAes256KeySize = 32u;
 inline constexpr usize kAesGcmTagSize = 16u;
 inline constexpr usize kAesGcmDefaultNonceSize = 12u;
 
+// Runtime CPU feature queries for hardware-accelerated AES and GHASH
+// (AES-NI / PCLMULQDQ on x86_64; ARMv8 Crypto AESE / PMULL on AArch64).
+[[nodiscard]] bool aes_hw_accelerated() noexcept;
+[[nodiscard]] bool ghash_hw_accelerated() noexcept;
+
 // ---------------------------------------------------------------------------
 // Constant-time AES block cipher (FIPS-197: AES-128 / AES-192 / AES-256).
 // Uses an algebraic GF(2^8) S-box (zero lookup tables -> cache-timing safe).
@@ -69,9 +74,46 @@ private:
     friend Error aes_gcm_decrypt(ByteRef key, ByteRef nonce, ByteRef aad,
                                  ByteRef ciphertext, const StaticArray<u8, kAesGcmTagSize>& tag,
                                  MutByteRef plaintext) noexcept;
+    friend class AesGcm;
 
     u32 m_rk[60] = {};
+    alignas(16) u8 m_enc_rk[240] = {};
+    alignas(16) u8 m_dec_rk[240] = {};
     usize m_rounds = 0u;
+    bool m_use_hw = false;
+};
+
+// ---------------------------------------------------------------------------
+// Reusable zero-allocation AES-GCM AEAD context (precomputes AES schedule + H).
+// Designed for TLS 1.3 record encryption/decryption (plaintext/ciphertext may alias).
+// ---------------------------------------------------------------------------
+class AesGcm {
+public:
+    AesGcm() noexcept = default;
+    ~AesGcm() noexcept;
+
+    AesGcm(const AesGcm&) = delete;
+    AesGcm& operator=(const AesGcm&) = delete;
+    AesGcm(AesGcm&& other) noexcept;
+    AesGcm& operator=(AesGcm&& other) noexcept;
+
+    [[nodiscard]] static Result<AesGcm> create(ByteRef key) noexcept;
+    [[nodiscard]] Error init(ByteRef key) noexcept;
+    [[nodiscard]] bool valid() const noexcept { return m_aes.valid(); }
+
+    [[nodiscard]] Error encrypt(ByteRef nonce, ByteRef aad,
+                                ByteRef plaintext, MutByteRef ciphertext,
+                                StaticArray<u8, kAesGcmTagSize>& tag_out) const noexcept;
+    [[nodiscard]] Error decrypt(ByteRef nonce, ByteRef aad,
+                                ByteRef ciphertext, const StaticArray<u8, kAesGcmTagSize>& tag,
+                                MutByteRef plaintext) const noexcept;
+
+private:
+    Aes m_aes{};
+    alignas(16) u8 m_h[16] = {};
+    u64 m_h_hi = 0u;
+    u64 m_h_lo = 0u;
+    bool m_use_hw_ghash = false;
 };
 
 // ---------------------------------------------------------------------------

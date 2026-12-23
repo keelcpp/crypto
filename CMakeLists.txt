@@ -34,6 +34,7 @@ add_library(keel_crypto STATIC
     src/digest.cpp
     src/hmac.cpp
     src/kdf.cpp
+    src/p256.cpp
     src/random.cpp
     src/sha3.cpp
 )

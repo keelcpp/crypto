@@ -10,5 +10,6 @@
 #include "keel/crypto/digest.h"
 #include "keel/crypto/hmac.h"
 #include "keel/crypto/kdf.h"
+#include "keel/crypto/p256.h"
 #include "keel/crypto/random.h"
 #include "keel/crypto/sha3.h"
