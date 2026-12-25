@@ -1000,7 +1000,7 @@ Result<Array<u8>> aes_cbc_decrypt(ByteRef key, const StaticArray<u8, kAesBlockSi
         const u32 mask = 0u - in_pad;
         bad |= (as<u32>(last[i]) ^ pad) & mask;
     }
-    if (bad != 0u) {
+    if (bad != 0u || pad == 0u || pad > 16u || as<usize>(pad) > out.size()) {
         secure_zero(out.as_mut_ref());
         return Error{ErrorCode::VerificationFailed};
     }
