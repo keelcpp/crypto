@@ -1414,7 +1414,7 @@ int main(int argc, char** argv) {
                        p256_ecdh(a.secret_key, bad_pub.as_ref(), ss_ab).is_err());
 
             // Deterministic RFC 6979 ECDSA sign + verify.
-            const auto msg_hash = sha256(StringRef("keel::bare TLS 1.3 P-256 test"));
+            const auto msg_hash = sha256(StringRef("keel::net TLS 1.3 P-256 test"));
             StaticArray<u8, kP256SignatureSize> sig1{};
             StaticArray<u8, kP256SignatureSize> sig2{};
             check_true("P-256 sign1 ok", p256_ecdsa_sign(a.secret_key, msg_hash.as_ref(), sig1).is_ok());
