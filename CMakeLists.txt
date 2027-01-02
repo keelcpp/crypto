@@ -26,6 +26,7 @@ endif()
 add_library(keel_crypto STATIC
     src/aes.cpp
     src/argon2.cpp
+    src/asn1.cpp
     src/blake.cpp
     src/box.cpp
     src/chacha20.cpp
@@ -36,7 +37,9 @@ add_library(keel_crypto STATIC
     src/kdf.cpp
     src/p256.cpp
     src/random.cpp
+    src/rsa.cpp
     src/sha3.cpp
+    src/x509.cpp
 )
 add_library(keel::crypto ALIAS keel_crypto)
 

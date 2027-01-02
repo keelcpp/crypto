@@ -1,6 +1,7 @@
 #include "keel/crypto.h"
 #include "keel/format.h"
 #include "keel/io.h"
+#include "keel/memory_diag.h"
 #include "keel/number.h"
 
 namespace {
@@ -1434,6 +1435,311 @@ int main(int argc, char** argv) {
         check_eq_str("P-256 G uncompressed", to_hex(pub_g.as_ref()).as_ref(),
                      "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"
                      "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5");
+    }
+
+    // Constant-Time Montgomery RSA (1024/2048), Bleichenbacher/Manger checks, ASN.1 DER, and OPC UA X.509/CRL PKI.
+    {
+        LeakCheckScope leak_scope;
+
+        // 1. Strict ASN.1 DER negative checks (X.690 canonical rules).
+        {
+            const u8 bad_indef[] = {0x30u, 0x80u, 0x00u, 0x00u};
+            const u8 bad_nonmin_len[] = {0x04u, 0x81u, 0x01u, 0xAAu};
+            const u8 bad_leadzero_len[] = {0x04u, 0x82u, 0x00u, 0x80u};
+            const u8 bad_nonmin_int[] = {0x02u, 0x02u, 0x00u, 0x01u};
+            const u8 bad_neg_int[] = {0x02u, 0x01u, 0x80u};
+            const u8 bad_bitstr[] = {0x03u, 0x02u, 0x03u, 0xFFu}; // lower 3 unused bits non-zero
+            const u8 bad_feb29[] = {0x18u, 0x0Fu, '2','0','2','3','0','2','2','9','1','2','0','0','0','0','Z'};
+            const u8 good_feb29[] = {0x18u, 0x0Fu, '2','0','2','4','0','2','2','9','1','2','0','0','0','0','Z'};
+
+            DerTlv tlv{};
+            ByteRef mag{};
+            u8 unused = 0u;
+            i64 ts = 0;
+            check_true("DER reject indef len", !DerCursor(ByteRef(bad_indef, sizeof(bad_indef))).next(tlv));
+            check_true("DER reject nonmin len", !DerCursor(ByteRef(bad_nonmin_len, sizeof(bad_nonmin_len))).next(tlv));
+            check_true("DER reject lead0 len", !DerCursor(ByteRef(bad_leadzero_len, sizeof(bad_leadzero_len))).next(tlv));
+            check_true("DER reject nonmin int", !DerCursor(ByteRef(bad_nonmin_int, sizeof(bad_nonmin_int))).next_nonneg_integer(mag));
+            check_true("DER reject neg int", !DerCursor(ByteRef(bad_neg_int, sizeof(bad_neg_int))).next_nonneg_integer(mag));
+            check_true("DER reject dirty bitstr", !DerCursor(ByteRef(bad_bitstr, sizeof(bad_bitstr))).next_bit_string(mag, unused));
+            check_true("DER parse bad feb29 tlv", DerCursor(ByteRef(bad_feb29, sizeof(bad_feb29))).next(tlv) && !asn1_parse_time(tlv, ts));
+            check_true("DER parse leap feb29 ok", DerCursor(ByteRef(good_feb29, sizeof(good_feb29))).next(tlv) && asn1_parse_time(tlv, ts));
+        }
+
+        // 2. RSA-1024 keygen + CRT vs non-CRT equivalence + zero-heap NoAllocScope hot-path proof.
+        auto kp1024_r = generate_rsa_keypair(1024u, 65537u);
+        check_true("RSA-1024 keygen ok", kp1024_r.is_ok());
+        if (kp1024_r.is_ok()) {
+            const RsaPrivateKey& priv = kp1024_r.value().private_key;
+            const RsaPublicKey& pub = kp1024_r.value().public_key;
+            check_true("RSA-1024 bits == 1024", pub.modulus_bits() == 1024u && priv.has_crt());
+
+            const Array<u8> n_be = pub.modulus_be();
+            const Array<u8> e_be = pub.exponent_be();
+            Array<u8> d_be = priv.private_exponent_be();
+            Array<u8> p_be = priv.prime_p_be();
+            Array<u8> q_be = priv.prime_q_be();
+
+            // Non-CRT key (n, e, d only) and auto-derived CRT key (n, e, d, p, q) must produce identical signatures.
+            auto priv_nocrt_r = RsaPrivateKey::from_components(n_be.as_ref(), e_be.as_ref(), d_be.as_ref());
+            auto priv_autocrt_r = RsaPrivateKey::from_components(n_be.as_ref(), e_be.as_ref(), d_be.as_ref(),
+                                                                 p_be.as_ref(), q_be.as_ref());
+            check_true("RSA non-CRT & auto-CRT init ok",
+                       priv_nocrt_r.is_ok() && !priv_nocrt_r.value().has_crt() &&
+                       priv_autocrt_r.is_ok() && priv_autocrt_r.value().has_crt());
+
+            // Corrupt q must fail p*q == n check.
+            Array<u8> bad_q = q_be.clone();
+            bad_q[bad_q.size() - 1u] = as<u8>(bad_q[bad_q.size() - 1u] ^ 0x02u);
+            check_true("RSA bad p*q rejected",
+                       RsaPrivateKey::from_components(n_be.as_ref(), e_be.as_ref(), d_be.as_ref(),
+                                                      p_be.as_ref(), bad_q.as_ref()).is_err());
+            // Even modulus must be rejected.
+            Array<u8> even_n = n_be.clone();
+            even_n[even_n.size() - 1u] = as<u8>(even_n[even_n.size() - 1u] & 0xFEu);
+            check_true("RSA even modulus rejected", RsaPublicKey::from_components(even_n.as_ref(), e_be.as_ref()).is_err());
+
+            secure_zero(d_be.as_mut_ref());
+            secure_zero(p_be.as_mut_ref());
+            secure_zero(q_be.as_mut_ref());
+            secure_zero(bad_q.as_mut_ref());
+
+            const StringRef msg_s = "IEC 62541 OPC UA SecureChannel Asymmetric Signature & Key Wrap Payload";
+            const ByteRef msg(reinterpret_cast<const u8*>(msg_s.data()), msg_s.size());
+            const StringRef label_s = "opcua-oaep-label";
+            const ByteRef label(reinterpret_cast<const u8*>(label_s.data()), label_s.size());
+            const ByteRef secret32(msg.data(), 32u);
+
+            // Prove 0 heap allocations across all `*_into` RSA operations under NoAllocScope!
+            {
+                u8 sig_crt[128] = {};
+                u8 sig_nocrt[128] = {};
+                u8 sig_pss[128] = {};
+                u8 ct_v15[128] = {};
+                u8 ct_oaep1[128] = {};
+                u8 ct_oaep256[128] = {};
+                u8 pt_out[128] = {};
+                usize pt_len = 0u;
+
+                NoAllocScope no_alloc;
+                check_true("RSA PKCS1v15 SHA256 sign CRT",
+                           rsa_sign_pkcs1_v15_into(priv, DigestAlgorithm::Sha256, msg, MutByteRef(sig_crt, 128u)).is_ok());
+                if (priv_nocrt_r.is_ok()) {
+                    check_true("RSA PKCS1v15 SHA256 sign non-CRT",
+                               rsa_sign_pkcs1_v15_into(priv_nocrt_r.value(), DigestAlgorithm::Sha256, msg, MutByteRef(sig_nocrt, 128u)).is_ok());
+                    check_true("RSA CRT == non-CRT exact match",
+                               ct_equal(ByteRef(sig_crt, 128u), ByteRef(sig_nocrt, 128u)));
+                }
+                check_true("RSA PKCS1v15 SHA256 verify",
+                           rsa_verify_pkcs1_v15(pub, DigestAlgorithm::Sha256, msg, ByteRef(sig_crt, 128u)).is_ok());
+                check_true("RSA PKCS1v15 SHA1 sign/verify (Basic128Rsa15/Basic256)",
+                           rsa_sign_pkcs1_v15_into(priv, DigestAlgorithm::Sha1, msg, MutByteRef(sig_crt, 128u)).is_ok() &&
+                           rsa_verify_pkcs1_v15(pub, DigestAlgorithm::Sha1, msg, ByteRef(sig_crt, 128u)).is_ok());
+
+                check_true("RSA PSS SHA256 sign/verify (Aes256_Sha256_RsaPss)",
+                           rsa_sign_pss_into(priv, DigestAlgorithm::Sha256, DigestAlgorithm::Sha256, 32u, msg, MutByteRef(sig_pss, 128u)).is_ok() &&
+                           rsa_verify_pss(pub, DigestAlgorithm::Sha256, 32u, msg, ByteRef(sig_pss, 128u)).is_ok());
+
+                check_true("RSAES-PKCS1-v1_5 enc/dec",
+                           rsa_encrypt_pkcs1_v15_into(pub, secret32, MutByteRef(ct_v15, 128u)).is_ok() &&
+                           rsa_decrypt_pkcs1_v15_into(priv, ByteRef(ct_v15, 128u), MutByteRef(pt_out, 128u), pt_len).is_ok() &&
+                           pt_len == 32u && ct_equal(ByteRef(pt_out, pt_len), secret32));
+
+                check_true("RSAES-OAEP SHA-1 enc/dec (Basic256Sha256 / Aes128_Sha256_RsaOaep)",
+                           rsa_encrypt_oaep_into(pub, DigestAlgorithm::Sha1, DigestAlgorithm::Sha1, ByteRef{}, secret32, MutByteRef(ct_oaep1, 128u)).is_ok() &&
+                           rsa_decrypt_oaep_into(priv, DigestAlgorithm::Sha1, DigestAlgorithm::Sha1, ByteRef{}, ByteRef(ct_oaep1, 128u), MutByteRef(pt_out, 128u), pt_len).is_ok() &&
+                           pt_len == 32u && ct_equal(ByteRef(pt_out, pt_len), secret32));
+
+                check_true("RSAES-OAEP SHA-256 + label enc/dec (Aes256_Sha256_RsaPss)",
+                           rsa_encrypt_oaep_into(pub, DigestAlgorithm::Sha256, DigestAlgorithm::Sha256, label, secret32, MutByteRef(ct_oaep256, 128u)).is_ok() &&
+                           rsa_decrypt_oaep_into(priv, DigestAlgorithm::Sha256, DigestAlgorithm::Sha256, label, ByteRef(ct_oaep256, 128u), MutByteRef(pt_out, 128u), pt_len).is_ok() &&
+                           pt_len == 32u && ct_equal(ByteRef(pt_out, pt_len), secret32));
+
+                // Wrong OAEP label must fail and zero output buffer.
+                check_true("RSAES-OAEP wrong label rejected",
+                           rsa_decrypt_oaep_into(priv, DigestAlgorithm::Sha256, DigestAlgorithm::Sha256, ByteRef{}, ByteRef(ct_oaep256, 128u), MutByteRef(pt_out, 128u), pt_len).is_err() &&
+                           pt_len == 0u && pt_out[0] == 0u);
+
+                // Bleichenbacher crafted malformed EM block tests via raw_public.
+                u8 bad_em[128] = {};
+                u8 bad_ct[128] = {};
+                for (usize i = 0u; i < 128u; ++i) bad_em[i] = 0xAAu;
+                bad_em[0] = 0x00u;
+                bad_em[1] = 0x02u;
+                bad_em[8] = 0x00u; // PS has only 6 bytes (< 8 minimum!)
+                check_true("Bleichenbacher craft raw_public", pub.raw_public(ByteRef(bad_em, 128u), MutByteRef(bad_ct, 128u)).is_ok());
+                check_true("Bleichenbacher short PS rejected",
+                           rsa_decrypt_pkcs1_v15_into(priv, ByteRef(bad_ct, 128u), MutByteRef(pt_out, 128u), pt_len).code == ErrorCode::VerificationFailed);
+
+                for (usize i = 2u; i < 128u; ++i) bad_em[i] = 0x55u; // No 0x00 separator at all
+                check_true("Bleichenbacher no-sep raw_public", pub.raw_public(ByteRef(bad_em, 128u), MutByteRef(bad_ct, 128u)).is_ok());
+                check_true("Bleichenbacher no-sep rejected",
+                           rsa_decrypt_pkcs1_v15_into(priv, ByteRef(bad_ct, 128u), MutByteRef(pt_out, 128u), pt_len).code == ErrorCode::VerificationFailed);
+
+                check_true("RSA hot-path 0 heap allocations", no_alloc.violations() == 0u);
+            }
+        }
+
+        // 3. Full OPC UA X.509v3 3-tier PKI (RSA-2048 Root CA -> P-256 Intermediate CA -> RSA-2048 PLC Leaf),
+        //    PKCS#8 PEM round-trip, CSR builder, CRL revocation, and granular IEC 62541 X509VerifyStatus checks.
+        {
+            const i64 base_ts = 1767225600LL; // 2026-01-01T00:00:00Z
+
+            // Root CA (RSA-2048)
+            X509CertParams root_params{};
+            root_params.common_name = "Keel Industrial Root CA";
+            root_params.organization = "Keel Automation";
+            root_params.country = "DE";
+            root_params.not_before_unix_s = base_ts;
+            root_params.validity_days = 3650u;
+            root_params.is_ca = true;
+            root_params.key_usage_byte0 = kX509KeyUsageKeyCertSign | kX509KeyUsageCrlSign;
+            auto root_gen_r = generate_self_signed_x509(root_params, X509KeyKind::Rsa, 2048u);
+            check_true("Root CA RSA-2048 gen ok", root_gen_r.is_ok());
+
+            if (root_gen_r.is_ok()) {
+                auto root_key_r = X509PrivateKey::from_pem(root_gen_r.value().private_key_pem.as_ref());
+                auto root_cert_r = parse_x509_der(root_gen_r.value().cert_der.as_ref());
+                check_true("Root CA PKCS#8 PEM & X.509 parse ok",
+                           root_key_r.is_ok() && root_cert_r.is_ok() &&
+                           root_key_r.value().matches_cert(root_cert_r.value()));
+
+                // Intermediate CA (EC P-256, pathLenConstraint = 0)
+                auto inter_key_r = X509PrivateKey::generate(X509KeyKind::EcP256);
+                X509CertParams inter_params{};
+                inter_params.common_name = "Keel Plant Floor Intermediate CA";
+                inter_params.organization = "Keel Automation";
+                inter_params.not_before_unix_s = base_ts;
+                inter_params.validity_days = 1825u;
+                inter_params.is_ca = true;
+                inter_params.path_len_constraint = 0u;
+                inter_params.key_usage_byte0 = kX509KeyUsageKeyCertSign | kX509KeyUsageCrlSign;
+                auto inter_der_r = build_x509_cert_der(inter_params, inter_key_r.value(),
+                                                       root_key_r.value(), &root_cert_r.value());
+                auto inter_cert_r = parse_x509_der(inter_der_r.value().as_ref());
+                check_true("Intermediate CA build & parse ok", inter_der_r.is_ok() && inter_cert_r.is_ok());
+
+                // OPC UA Application Instance Leaf Certificate (RSA-2048)
+                auto leaf_key_r = X509PrivateKey::generate(X509KeyKind::Rsa, 2048u);
+                const StringRef app_uri = "urn:plc-cell-01:siemens:s7-1500:opcua";
+                const StringRef dns_name = "plc-cell-01.plant.local";
+                const StringRef ipv4_str = "192.168.10.50";
+                const StringRef ipv6_str = "fd00:10::50";
+                const StringRef san_uris[1] = {app_uri};
+                const StringRef san_dns[1] = {dns_name};
+                const StringRef san_ips[2] = {ipv4_str, ipv6_str};
+
+                X509CertParams leaf_params{};
+                leaf_params.common_name = "PLC Cell 01";
+                leaf_params.organization = "Keel Factory";
+                leaf_params.san_uris = ArrayRef<StringRef>(san_uris, 1u);
+                leaf_params.san_dns = ArrayRef<StringRef>(san_dns, 1u);
+                leaf_params.san_ip_strs = ArrayRef<StringRef>(san_ips, 2u);
+                leaf_params.not_before_unix_s = base_ts + 3600LL;
+                leaf_params.validity_days = 365u;
+                leaf_params.is_ca = false;
+                leaf_params.key_usage_byte0 = kX509KeyUsageOpcUaRsaApp;
+                leaf_params.eku_server_auth = true;
+                leaf_params.eku_client_auth = true;
+
+                auto leaf_der_r = build_x509_cert_der(leaf_params, leaf_key_r.value(),
+                                                      inter_key_r.value(), &inter_cert_r.value());
+                auto leaf_cert_r = parse_x509_der(leaf_der_r.value().as_ref());
+                check_true("OPC UA Leaf build & parse ok",
+                           leaf_der_r.is_ok() && leaf_cert_r.is_ok() &&
+                           leaf_key_r.value().matches_cert(leaf_cert_r.value()));
+
+                // Test PKCS#10 CSR generation for GDS Part 12
+                auto csr_r = build_x509_csr_der(leaf_params, leaf_key_r.value());
+                check_true("PKCS#10 CSR build ok", csr_r.is_ok() && csr_r.value().size() > 256u);
+
+                // Test TLS 1.3 RSA-PSS signing/verification with leaf key & cert
+                const ByteRef transcript(reinterpret_cast<const u8*>("tls13-cv-data"), 13u);
+                auto tls_sig_r = sign_tls_signature(leaf_key_r.value(), 0x0804u, transcript);
+                check_true("TLS 1.3 RSA-PSS sign & verify ok",
+                           tls_sig_r.is_ok() &&
+                           verify_tls_signature(leaf_cert_r.value(), 0x0804u, transcript, tls_sig_r.value().as_ref()).is_ok());
+
+                const ByteRef peer_chain[2] = {leaf_der_r.value().as_ref(), inter_der_r.value().as_ref()};
+                const ByteRef anchors[1] = {root_gen_r.value().cert_der.as_ref()};
+
+                X509VerifyOptions opts{};
+                opts.server_name = "192.168.10.50";
+                opts.application_uri = app_uri;
+                opts.now_unix_s = base_ts + 7200LL;
+                opts.required_leaf_key_usage = kX509KeyUsageOpcUaRsaApp;
+                opts.require_server_auth_eku = true;
+                opts.require_client_auth_eku = true;
+
+                check_true("OPC UA chain valid (IPv4 + AppUri)",
+                           verify_x509_chain_ex(ArrayRef<ByteRef>(peer_chain, 2u), ArrayRef<ByteRef>(anchors, 1u), {}, opts) == X509VerifyStatus::Ok);
+
+                opts.server_name = "[fd00:10::50]";
+                check_true("OPC UA chain valid (IPv6 + AppUri)",
+                           verify_x509_chain_ex(ArrayRef<ByteRef>(peer_chain, 2u), ArrayRef<ByteRef>(anchors, 1u), {}, opts) == X509VerifyStatus::Ok);
+
+                opts.server_name = "plc-cell-01.plant.local";
+                check_true("OPC UA chain valid (DNS + AppUri)",
+                           verify_x509_chain_ex(ArrayRef<ByteRef>(peer_chain, 2u), ArrayRef<ByteRef>(anchors, 1u), {}, opts) == X509VerifyStatus::Ok);
+
+                // ApplicationUri mismatch & industrial override
+                opts.application_uri = "urn:wrong:uri";
+                check_true("OPC UA Bad_CertificateUriInvalid mapped",
+                           verify_x509_chain_ex(ArrayRef<ByteRef>(peer_chain, 2u), ArrayRef<ByteRef>(anchors, 1u), {}, opts) == X509VerifyStatus::ApplicationUriMismatch);
+                opts.ignore_application_uri_mismatch = true;
+                check_true("OPC UA Uri override ok",
+                           verify_x509_chain_ex(ArrayRef<ByteRef>(peer_chain, 2u), ArrayRef<ByteRef>(anchors, 1u), {}, opts) == X509VerifyStatus::Ok);
+                opts.ignore_application_uri_mismatch = false;
+                opts.application_uri = app_uri;
+
+                // NAT Hostname mismatch & industrial override
+                opts.server_name = "203.0.113.10";
+                check_true("OPC UA Bad_CertificateHostNameInvalid mapped",
+                           verify_x509_chain_ex(ArrayRef<ByteRef>(peer_chain, 2u), ArrayRef<ByteRef>(anchors, 1u), {}, opts) == X509VerifyStatus::HostnameMismatch);
+                opts.ignore_hostname_mismatch = true;
+                check_true("OPC UA NAT host override ok",
+                           verify_x509_chain_ex(ArrayRef<ByteRef>(peer_chain, 2u), ArrayRef<ByteRef>(anchors, 1u), {}, opts) == X509VerifyStatus::Ok);
+                opts.ignore_hostname_mismatch = false;
+                opts.server_name = dns_name;
+
+                // Dead PLC RTC clock skew & industrial override
+                opts.now_unix_s = 86400LL; // 1970-01-02
+                check_true("OPC UA TimeNotYetValid mapped",
+                           verify_x509_chain_ex(ArrayRef<ByteRef>(peer_chain, 2u), ArrayRef<ByteRef>(anchors, 1u), {}, opts) == X509VerifyStatus::TimeNotYetValid);
+                opts.now_unix_s = base_ts + 500LL * 86400LL;
+                check_true("OPC UA TimeExpired mapped",
+                           verify_x509_chain_ex(ArrayRef<ByteRef>(peer_chain, 2u), ArrayRef<ByteRef>(anchors, 1u), {}, opts) == X509VerifyStatus::TimeExpired);
+                opts.ignore_time_validity = true;
+                check_true("OPC UA RTC clock override ok",
+                           verify_x509_chain_ex(ArrayRef<ByteRef>(peer_chain, 2u), ArrayRef<ByteRef>(anchors, 1u), {}, opts) == X509VerifyStatus::Ok);
+                opts.ignore_time_validity = false;
+                opts.now_unix_s = base_ts + 7200LL;
+
+                // CRL missing vs clean CRL vs revoked serial
+                opts.require_crl_for_cas = true;
+                check_true("OPC UA Bad_CertificateRevocationUnknown when CRL missing",
+                           verify_x509_chain_ex(ArrayRef<ByteRef>(peer_chain, 2u), ArrayRef<ByteRef>(anchors, 1u), {}, opts) == X509VerifyStatus::RevocationUnknown);
+
+                auto root_crl_r = build_x509_crl_der(root_cert_r.value(), root_key_r.value(), {}, base_ts, base_ts + 86400LL * 30LL);
+                auto inter_crl_clean_r = build_x509_crl_der(inter_cert_r.value(), inter_key_r.value(), {}, base_ts, base_ts + 86400LL * 30LL);
+                check_true("CRLs generated ok", root_crl_r.is_ok() && inter_crl_clean_r.is_ok());
+
+                const ByteRef clean_crls[2] = {root_crl_r.value().as_ref(), inter_crl_clean_r.value().as_ref()};
+                check_true("OPC UA chain valid with clean CRLs",
+                           verify_x509_chain_ex(ArrayRef<ByteRef>(peer_chain, 2u), ArrayRef<ByteRef>(anchors, 1u),
+                                                ArrayRef<ByteRef>(clean_crls, 2u), opts) == X509VerifyStatus::Ok);
+
+                const ByteRef revoked_list[1] = {leaf_cert_r.value().serial_raw};
+                auto inter_crl_rev_r = build_x509_crl_der(inter_cert_r.value(), inter_key_r.value(),
+                                                          ArrayRef<ByteRef>(revoked_list, 1u), base_ts, base_ts + 86400LL * 30LL);
+                const ByteRef rev_crls[2] = {root_crl_r.value().as_ref(), inter_crl_rev_r.value().as_ref()};
+                check_true("OPC UA Bad_CertificateRevoked mapped",
+                           verify_x509_chain_ex(ArrayRef<ByteRef>(peer_chain, 2u), ArrayRef<ByteRef>(anchors, 1u),
+                                                ArrayRef<ByteRef>(rev_crls, 2u), opts) == X509VerifyStatus::Revoked);
+            }
+        }
+
+        check_true("RSA & X.509 PKI zero memory leaks", leak_scope.check() == 0u);
     }
 
     if (g_failures == 0) {

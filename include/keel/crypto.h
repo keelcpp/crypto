@@ -2,6 +2,7 @@
 
 #include "keel/crypto/aes.h"
 #include "keel/crypto/argon2.h"
+#include "keel/crypto/asn1.h"
 #include "keel/crypto/blake.h"
 #include "keel/crypto/box.h"
 #include "keel/crypto/chacha20.h"
@@ -12,4 +13,6 @@
 #include "keel/crypto/kdf.h"
 #include "keel/crypto/p256.h"
 #include "keel/crypto/random.h"
+#include "keel/crypto/rsa.h"
 #include "keel/crypto/sha3.h"
+#include "keel/crypto/x509.h"
